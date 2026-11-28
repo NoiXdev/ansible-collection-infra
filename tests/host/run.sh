@@ -116,7 +116,11 @@ docker exec "$host" sh -c 'test -f /srv/deploy/.zshrc && test ! -L /srv/deploy/.
 # mounts_fail NAME MESSAGE BASE_MOUNTS_JSON: the run must fail with MESSAGE
 # and leave fstab, the mounts and /srv as they were.
 hx() { docker exec "$host" "$@"; }
-mounts_state() { hx sh -c 'sha256sum /etc/fstab; findmnt -rn -o SOURCE,TARGET; ls -la /srv'; }
+# systemd mounts and unmounts a service's credentials under /run/credentials
+# as it (re)starts the service (getty@tty1 on 26.04): not the role's doing.
+mounts_state() {
+  hx sh -c 'sha256sum /etc/fstab; findmnt -rn -o SOURCE,TARGET | grep -v " /run/credentials/"; ls -la /srv'
+}
 # MOUNTS_SURVEY=1 reports every case that does not hold instead of stopping
 # at the first (for seeing a set of new cases fail before the fix).
 mounts_failed=0
