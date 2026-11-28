@@ -408,8 +408,12 @@ test_update() {
     [ "$(hx sha256sum "$dir/admin-privilege-key.txt")" = "$key" ] || fail "$ed: the rerun install changed the privilege key file"
     echo "   $ed: an unfinished install is run again (no new key), not over another data directory"
 
-    # Spec case 4: the update to the default version takes a snapshot.
+    # Spec case 4: the update to the default version takes a snapshot. A
+    # restore stage left by a restore that stopped half way is no data: it
+    # is removed and not copied into the snapshot.
+    hx sh -c 'mkdir -p "$1/data/.teamspeak-restore" && echo x >"$1/data/.teamspeak-restore/x"' sh "$dir"
     converge "$ed-up-update" -e teamspeak_edition=$ed
+    hx test ! -e "$dir/data/.teamspeak-restore" || fail "$ed: the update left the stale restore stage in the data"
     runs_healthy "$ed" "$cur"
     [ "$(snapshots | wc -l | tr -d ' ')" = 1 ] || { snapshots >&2; fail "$ed: not one snapshot after the update"; }
     snap="$(snapshots)"
@@ -423,6 +427,7 @@ test_update() {
       || fail "$ed: the snapshot's data directory lacks the owner or mode of the data directory"
     [ -z "$(hx find "$dir/snapshots/$snap/data" ! -user 9987)" ] || fail "$ed: a file of the snapshot is not owned by 9987"
     hx test -s "$dir/snapshots/$snap/data/$db" || fail "$ed: the snapshot holds no $db"
+    hx test ! -e "$dir/snapshots/$snap/data/.teamspeak-restore" || fail "$ed: the snapshot holds the stale restore stage"
     echo "   $ed: the update to $cur took the snapshot $snap (owners and modes kept) and kept the channel"
 
     refused_here "$ed-up-downgrade" "a downgrade is not possible" -e teamspeak_edition=$ed -e teamspeak_version="$prev"
@@ -487,10 +492,12 @@ test_update() {
 
     # A failed update after the snapshot: a server that does not start is
     # rolled back to the snapshot.
+    hx sh -c 'mkdir -p "$1/data/.teamspeak-restore" && echo x >"$1/data/.teamspeak-restore/x"' sh "$dir"
     hx docker commit --change 'ENTRYPOINT ["/nonexistent"]' teamspeak-teamspeak-1 "localhost/teamspeak-broken:$newer" >/dev/null
     fails "$ed-up-rollback" "and was rolled back: TeamSpeak $cur runs again, healthy" -e teamspeak_edition=$ed -e teamspeak_image=localhost/teamspeak-broken \
       -e teamspeak_version="$newer"
     runs_healthy "$ed" "$cur"
+    hx test ! -e "$dir/data/.teamspeak-restore" || fail "$ed: the rollback left a restore stage in the data"
     [ "$(snapshots | wc -l | tr -d ' ')" = 3 ] || { snapshots >&2; fail "$ed: the rolled back update has no snapshot"; }
     [ -z "$(hx find "$dir/snapshots" -mindepth 1 -maxdepth 1 ! -regex '.*[0-9]')" ] \
       || { hx ls -la "$dir/snapshots" >&2; fail "$ed: the rollback left a directory beside the snapshots"; }
@@ -527,8 +534,14 @@ tree() { hx sh -c 'find "$1" -printf "%p %U:%G %m %s %T@\n" | sort' sh "$1"; }
 # down DIR: the compose project in DIR stopped and its container removed.
 down() { hx sh -c 'cd "$1" && docker compose down' sh "$1" >/dev/null 2>&1; }
 
+# source_state DIR: the listing (owners, modes, sizes, times) and the sha256
+# of every file below DIR.
+source_state() {
+  hx sh -c 'cd "$1" && find . -printf "%p %U:%G %m %s %T@\n" | sort && find . -type f -exec sha256sum {} + | sort -k2' sh "$1"
+}
+
 test_import() {
-  local ed other db odb cur cid new a=/opt/ts-a b=/opt/ts-b src=/srv/ts-import before
+  local ed other db odb cur cid new a=/opt/ts-a b=/opt/ts-b src=/srv/ts-import before source_before
   new="ts-test-import-Wn5"
   for ed in ts3 ts6; do
     echo "== import $ed: an existing server's data, imported once"
@@ -559,6 +572,7 @@ test_import() {
       chown -R 1000:1000 "$2"
       find "$2" -type f -exec chmod 600 {} +' sh "$a" "$src"
     hx find "$src" -printf '%p %U:%G %m\n' >"$out/$ed-im-source.txt"
+    source_before="$(source_state "$src")"
 
     # Spec case 7: imported into a fresh B on the same ports, with another
     # secret (set on start) and an allowlist of the role's.
@@ -587,6 +601,8 @@ test_import() {
     hx test ! -e "$b/data/query_ip_whitelist.txt" -a ! -e "$b/data/query_ip_blacklist.txt" || fail "$ed: an old name was copied"
     echo "   $ed: channel, file, allowlist (old name) and denylist imported, owned by 9987, no privilege key"
     echo "   $ed: the virtual server of port 9988 is put on 9987 and healthy"
+    [ "$(source_state "$src")" = "$source_before" ] || fail "$ed: the import changed its source $src"
+    echo "   $ed: the import source is unchanged"
 
     # With the record, teamspeak_import_dir is ignored (an empty directory
     # would be refused otherwise).
@@ -640,6 +656,7 @@ test_import() {
       || fail "$ed: the refusal does not name the source of the failed import"
     fails "$ed-im-corrupt-no-import" "did not complete" -e teamspeak_edition=$ed
     [ "$(tree "$dir")" = "$before" ] || fail "$ed: a run after the failed import changed $dir"
+    [ "$(source_state "$src")" = "$source_before" ] || fail "$ed: the failed import changed the source $src"
     echo "   $ed: a failed import keeps its marker and stops the server; later runs refuse"
 
     no_secrets

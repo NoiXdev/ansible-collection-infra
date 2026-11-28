@@ -63,7 +63,8 @@
             fi
           done
           for entry in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
-            if { [ -e "$entry" ] || [ -L "$entry" ]; } && [ "${entry##*/}" != "$db" ]; then
+            if { [ -e "$entry" ] || [ -L "$entry" ]; } && [ "${entry##*/}" != "$db" ] \
+               && [ "${entry##*/}" != .teamspeak-restore ]; then
               mv -- "$entry" "$data/"
             fi
           done

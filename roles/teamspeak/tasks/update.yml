@@ -67,6 +67,13 @@
         chdir: "{{ teamspeak_dir }}"
       changed_when: true
 
+    # No restore runs now, so a restore stage in the data is the leftover of
+    # one that stopped half way.
+    - name: Remove a stale restore stage
+      ansible.builtin.file:
+        path: "{{ teamspeak_data_dir }}/.teamspeak-restore"
+        state: absent
+
     - name: Take the snapshot
       ansible.builtin.include_tasks: snapshot.yml
 

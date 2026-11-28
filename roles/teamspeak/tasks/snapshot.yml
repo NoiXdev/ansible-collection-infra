@@ -32,6 +32,13 @@
     argv: [cp, -a, --, "{{ teamspeak_data_dir }}", "{{ teamspeak_snapshot_next }}.partial/data"]
   changed_when: true
 
+# The restore stage of a restore that stopped half way is no data: restore.yml
+# would move it into itself.
+- name: Leave a stale restore stage out of the snapshot
+  ansible.builtin.file:
+    path: "{{ teamspeak_snapshot_next }}.partial/data/.teamspeak-restore"
+    state: absent
+
 - name: Keep the compose file with the snapshot
   ansible.builtin.copy:
     src: "{{ teamspeak_compose_file }}"
