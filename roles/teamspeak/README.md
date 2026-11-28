@@ -6,6 +6,8 @@ effect on a running server, a snapshot before every update and a way back to
 it, and the one-time import of an existing server.
 
 Docker comes from the playbook (the `docker` role); the role checks for it.
+It needs Docker Compose 2.30 or newer: the env file is read with `format: raw`,
+which older versions reject at the first start.
 `teamspeak_license_accepted: true` and `teamspeak_query_admin_password` are
 required, and with TS6 `teamspeak_query_api_key` too (keep both in a vault).
 The full reference is in `meta/argument_specs.yml`, the defaults in
@@ -171,6 +173,9 @@ snapshot of an interrupted update (the data it replaces stays in
 `<snapshot>.replaced`). Both put back the snapshot's compose file and version,
 and do nothing else in that run.
 
+- With `teamspeak_data_dir` on a separate volume, a restore or a rollback needs
+  about the size of the data free on the filesystem of `teamspeak_dir`: the
+  data it replaces and the snapshots live in `<teamspeak_dir>/snapshots`.
 - A restore run does not rewrite the env file. Change credentials in a separate
   run, before or after.
 - The variable is for one run: a run with `teamspeak_restore_snapshot` still

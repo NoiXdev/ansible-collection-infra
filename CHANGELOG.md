@@ -23,7 +23,8 @@
   `watchtower_version` instead. Without `TZ` before, the schedule ran in UTC; it now runs in the
   host's zone, and `watchtower_timezone: Etc/UTC` keeps the old time.
 - `teamspeak`: new role that runs a TeamSpeak voice server in Docker Compose as one project in
-  `teamspeak_dir` (default `/opt/teamspeak`). It needs Docker. `teamspeak_edition` is `ts3`
+  `teamspeak_dir` (default `/opt/teamspeak`). It needs Docker with Compose 2.30 or newer (the env file
+  is read with `format: raw`). `teamspeak_edition` is `ts3`
   (default; image `docker.io/library/teamspeak`, `teamspeak_version` default `3.13.9`, 3.13.0 or
   newer, amd64 only) or `ts6` (`docker.io/teamspeaksystems/teamspeak6-server`, default
   `6.0.0-beta14`, a beta whose license ends every few months); `teamspeak_image` overrides the
