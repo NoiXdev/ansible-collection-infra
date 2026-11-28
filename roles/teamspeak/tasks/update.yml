@@ -1,0 +1,185 @@
+---
+# teamspeak_version is newer than the installed version. The new image first
+# (a failed pull changes nothing); then the marker of the update in progress,
+# the server stopped, the snapshot (snapshot.yml), the files written with the
+# new version and the server started on it (start.yml: TeamSpeak upgrades its
+# database on start, then it must be healthy), the version recorded, the
+# marker removed and the snapshots pruned to the newest
+# teamspeak_snapshots_keep.
+# A failure before the snapshot is complete removes the partial snapshot,
+# starts the installed version again and fails. After it, restore.yml rolls
+# back to the snapshot and the run fails; the marker stays only when the
+# rollback failed too, so that the next run refuses and offers
+# teamspeak_restore_interrupted.
+- name: Update TeamSpeak
+  vars:
+    teamspeak_new_image: "{{ teamspeak_image_effective }}:{{ teamspeak_version_effective }}"
+  block:
+    - name: Look for the image of TeamSpeak {{ teamspeak_version_effective }}
+      ansible.builtin.command:
+        argv: [docker, image, inspect, --format, "{{ '{{.Id}}' }}", "{{ teamspeak_new_image }}"]
+      register: teamspeak_new_image_local
+      changed_when: false
+      failed_when: false
+
+    - name: Pull TeamSpeak {{ teamspeak_version_effective }}
+      ansible.builtin.command:
+        argv: >-
+          {{ ['docker', 'pull', '--quiet']
+             + (['--platform', teamspeak_e.platform] if teamspeak_e.platform | length > 0 else [])
+             + [teamspeak_new_image] }}
+      changed_when: true
+      when: teamspeak_new_image_local.rc != 0
+
+    - name: Name the snapshot
+      ansible.builtin.set_fact:
+        teamspeak_snapshot_next: >-
+          {{ teamspeak_snapshot_dir }}/{{ now(utc=true, fmt='%Y%m%dT%H%M%SZ') }}-{{ teamspeak_installed_version }}-to-{{ teamspeak_version_effective }}
+
+    # Before the first change; state.yml reads it on the next run.
+    - name: Write the marker of the update in progress
+      ansible.builtin.copy:
+        dest: "{{ teamspeak_update_marker }}"
+        content: |
+          # Written by the noixdev.infra.teamspeak role while it updates
+          # TeamSpeak, and removed once the update is healthy or rolled back. A
+          # run that finds it refuses until it is dealt with.
+          {{ {'from': teamspeak_installed_version, 'to': teamspeak_version_effective,
+              'snapshot': teamspeak_snapshot_next | basename,
+              'time': now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ')} | to_nice_yaml(sort_keys=false) }}
+        owner: root
+        group: root
+        mode: "0644"
+
+    # Nothing writes to the database during the snapshot: SQLite is
+    # consistent once the server is down (its -wal and -shm go with it).
+    - name: Stop TeamSpeak for the update
+      ansible.builtin.command:
+        argv: [docker, compose, stop]
+        chdir: "{{ teamspeak_dir }}"
+      changed_when: true
+
+    - name: Take the snapshot
+      ansible.builtin.include_tasks: snapshot.yml
+
+    - name: Write the files of TeamSpeak {{ teamspeak_version_effective }}
+      ansible.builtin.include_tasks: files.yml
+
+    - name: Start and check TeamSpeak {{ teamspeak_version_effective }}
+      ansible.builtin.include_tasks: start.yml
+
+    - name: Record the version
+      ansible.builtin.copy:
+        dest: "{{ teamspeak_version_record }}"
+        content: "{{ teamspeak_version_effective }}\n"
+        owner: root
+        group: root
+        mode: "0644"
+
+  rescue:
+    - name: Note what failed
+      ansible.builtin.set_fact:
+        teamspeak_update_error: "{{ teamspeak_failure | trim }}"
+
+    - name: Recover from a failure before the snapshot was complete
+      when: teamspeak_snapshot is not defined
+      block:
+        - name: Remove the partial snapshot
+          ansible.builtin.file:
+            path: "{{ teamspeak_snapshot_next }}.partial"
+            state: absent
+          when: teamspeak_snapshot_next is defined
+
+        # The compose file is still the one the installed version ran with.
+        - name: Start the installed TeamSpeak again
+          block:
+            - name: Start again TeamSpeak {{ teamspeak_installed_version }}
+              community.docker.docker_compose_v2:
+                project_src: "{{ teamspeak_dir }}"
+                state: present
+
+            - name: Check the health again of TeamSpeak {{ teamspeak_installed_version }}
+              ansible.builtin.include_tasks: health.yml
+          rescue:
+            - name: Note the failed start
+              ansible.builtin.set_fact:
+                teamspeak_healthy: false
+                teamspeak_health_reason: "{{ teamspeak_failure | trim }}"
+
+        - name: Remove the marker of the update that failed before its snapshot
+          ansible.builtin.file:
+            path: "{{ teamspeak_update_marker }}"
+            state: absent
+
+        - name: Fail when the update failed before its snapshot
+          ansible.builtin.fail:
+            msg: >-
+              The TeamSpeak update from {{ teamspeak_installed_version }} to
+              {{ teamspeak_version_effective }} in {{ teamspeak_dir }} failed
+              before anything changed ({{ teamspeak_update_error }}).
+              {{ ('TeamSpeak ' ~ teamspeak_installed_version ~ ' runs, healthy; run the role again once the cause is'
+                  ~ ' fixed, or pin another version.')
+                 if teamspeak_healthy | bool
+                 else ('TeamSpeak ' ~ teamspeak_installed_version ~ ' is not healthy again ('
+                       ~ teamspeak_health_reason ~ '); see docker compose ps and logs in ' ~ teamspeak_dir ~ '.') }}
+
+    # Facts, not include vars: state.yml set teamspeak_restore_path as one.
+    - name: Note the snapshot to roll back to
+      ansible.builtin.set_fact:
+        teamspeak_restore_path: "{{ teamspeak_snapshot }}"
+        teamspeak_restore_version: "{{ teamspeak_installed_version }}"
+
+    - name: Roll back to the snapshot
+      ansible.builtin.include_tasks: restore.yml
+
+    - name: Remove the marker of the rolled back update
+      ansible.builtin.file:
+        path: "{{ teamspeak_update_marker }}"
+        state: absent
+      when: teamspeak_healthy | bool
+
+    - name: Fail with the rollback
+      ansible.builtin.fail:
+        msg: >-
+          The TeamSpeak update from {{ teamspeak_installed_version }} to
+          {{ teamspeak_version_effective }} in {{ teamspeak_dir }} failed
+          ({{ teamspeak_update_error }}) and was rolled back: TeamSpeak
+          {{ teamspeak_installed_version }} runs again, healthy, with the data
+          of the snapshot {{ teamspeak_snapshot }}. Run the role again once the
+          cause is fixed, or pin another version.
+      when: teamspeak_healthy | bool
+
+    - name: Fail with the failed rollback
+      ansible.builtin.fail:
+        msg: >-
+          The TeamSpeak update from {{ teamspeak_installed_version }} to
+          {{ teamspeak_version_effective }} in {{ teamspeak_dir }} failed
+          ({{ teamspeak_update_error }}), and rolling back to
+          {{ teamspeak_installed_version }} failed too
+          ({{ teamspeak_restore_error }}), so TeamSpeak may be down.
+          {{ teamspeak_update_marker }} stays: once the cause is fixed, set
+          teamspeak_restore_interrupted: true for one run to restore the
+          snapshot {{ teamspeak_snapshot }} again. The data the rollback
+          replaced is in {{ teamspeak_restore_aside | default(teamspeak_snapshot ~ '.replaced') }}.
+
+# Only after a successful update (the rescue always fails), and outside the
+# block, so that nothing after the health check can roll it back.
+- name: Remove the marker of the update in progress
+  ansible.builtin.file:
+    path: "{{ teamspeak_update_marker }}"
+    state: absent
+
+# The names start with the time, so they sort by age.
+- name: Find the snapshots
+  ansible.builtin.find:
+    paths: "{{ teamspeak_snapshot_dir }}"
+    file_type: directory
+    patterns: ["{{ teamspeak_snapshot_pattern }}"]
+    use_regex: true
+  register: teamspeak_snapshots_found
+
+- name: Remove the oldest snapshots
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ (teamspeak_snapshots_found.files | map(attribute='path') | sort)[: -(teamspeak_snapshots_keep | int)] }}"

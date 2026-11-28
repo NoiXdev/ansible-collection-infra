@@ -11,10 +11,18 @@
 #   reconfigure  per edition: a new admin password / API key (also one with
 #             $, # and %), the query allowlist, the TS3 license file and the
 #             TS6 license end warning, all in place on a running server.
+#   update    per edition: the update from the previous version takes a
+#             snapshot and keeps a channel, a snapshot restored brings the
+#             previous version back, a downgrade, an edition switch (also with
+#             a lost record) and a data directory of a server the role did
+#             not install are refused, old snapshots are pruned, a failed
+#             update (a missing tag, or a server that does not start) leaves
+#             the previous version running, an interrupted update is refused
+#             until it is restored or cleaned up.
 # Every successful converge is repeated and must change nothing.
 #
 # NOIXDEV_INFRA_TEAMSPEAK_TESTS selects scenario groups (default: all of
-# "refusals install reconfigure").
+# "refusals install reconfigure update").
 # The single-quoted scripts expand inside the container, not here.
 # shellcheck disable=SC2016
 set -euo pipefail
@@ -276,12 +284,191 @@ test_reconfigure() {
   done
 }
 
+# once NAME [ansible args]: the role once, which must pass (a run that must
+# not be repeated, such as a restore); the output goes to $out/NAME.log.
+once() {
+  local name="$1"
+  shift
+  play "$here/converge.yml" "$@" >"$out/$name.log" 2>&1 || { cat "$out/$name.log" >&2; fail "converge $name failed"; }
+}
+# fails NAME MESSAGE [ansible args]: the role once, which must fail with
+# MESSAGE.
+fails() {
+  local name="$1" message="$2"
+  shift 2
+  if play "$here/converge.yml" "$@" >"$out/$name.log" 2>&1; then
+    fail "converge $name succeeded but must fail"
+  fi
+  grep -qF -- "$message" "$out/$name.log" || { cat "$out/$name.log" >&2; fail "$name.log lacks: $message"; }
+}
+# fingerprint: what a refused run must leave as it is: the container (its id,
+# state, start time and image), the database, the records, the compose file
+# and the entries of $dir and its snapshots.
+fingerprint() {
+  hx sh -c 'set -e
+    docker inspect -f "{{.Id}} {{.State.Status}} {{.State.StartedAt}} {{.Config.Image}}" teamspeak-teamspeak-1
+    sha256sum "$1"/data/*.sqlitedb "$1"/compose.yaml "$1"/version
+    if [ -e "$1"/edition ]; then sha256sum "$1"/edition; fi
+    ls -la --time-style=full-iso "$1"
+    if [ -d "$1"/snapshots ]; then ls -la --time-style=full-iso "$1"/snapshots; fi' sh "$dir"
+}
+# refused_here NAME MESSAGE [ansible args]: on an installed host, the role
+# fails with MESSAGE and changes nothing (fingerprint).
+refused_here() {
+  local name="$1" message="$2" before
+  shift 2
+  before="$(fingerprint)"
+  fails "$name" "$message" "$@"
+  [ "$(fingerprint)" = "$before" ] || { fingerprint >&2; fail "$name: the refused run changed the installation"; }
+  echo "   $name: refused, nothing changed"
+}
+# unchanged NAME [ansible args]: a converge whose first run changes nothing
+# either.
+unchanged() {
+  local name="$1"
+  shift
+  converge "$name" "$@"
+  grep -Eq 'changed=0 +unreachable=0 +failed=0' "$out/$name.log" \
+    || { cat "$out/$name.log" >&2; fail "converge $name changed something"; }
+}
+# snapshots: the snapshot directories, oldest first.
+snapshots() { hx sh -c 'ls -1 "$1"/snapshots | grep -E "^[0-9]{8}T[0-9]{6}Z-.*-to-.*[0-9]$" || true' sh "$dir"; }
+# image: the image the server runs.
+image() { hx docker inspect -f '{{.Config.Image}}' teamspeak-teamspeak-1; }
+image_of() { if [ "$1" = ts3 ]; then echo docker.io/library/teamspeak; else echo docker.io/teamspeaksystems/teamspeak6-server; fi; }
+# runs_healthy EDITION VERSION: the record and the container say VERSION, the
+# query logs in, the channel made before the first update is there, and no
+# update is in progress.
+runs_healthy() {
+  local ed="$1" version="$2"
+  [ "$(hx cat "$dir/version")" = "$version" ] || fail "$ed: the version record is $(hx cat "$dir/version"), not $version"
+  [ "$(image)" = "$(image_of "$ed"):$version" ] || fail "$ed: the server runs $(image), not $version"
+  client "$ed" "$(secret_of "$ed")" login-ok || fail "$ed: the query does not log in at $version"
+  client "$ed" "$(secret_of "$ed")" channelexists keep-me || fail "$ed: the channel keep-me is gone at $version"
+  hx test ! -e "$dir/update-in-progress" || fail "$ed: the marker update-in-progress is left"
+}
+# marker FROM TO SNAPSHOT: the marker of an update in progress, as the role
+# writes it.
+marker() {
+  hx sh -c 'printf "from: \"%s\"\nto: \"%s\"\nsnapshot: \"%s\"\ntime: \"2026-01-01T00:00:00Z\"\n" "$2" "$3" "$4" \
+    >"$1/update-in-progress"' sh "$dir" "$@"
+}
+
+test_update() {
+  local ed other prev cur newer db snap count
+  for ed in ts3 ts6; do
+    echo "== update $ed: snapshot, restore, refused switches, rollback"
+    start_host
+    if [ "$ed" = ts3 ]; then
+      other=ts6 prev="$previous_ts3" cur=3.13.9 newer=3.13.99 db=ts3server.sqlitedb
+    else
+      other=ts3 prev="$previous_ts6" cur=6.0.0-beta14 newer=6.0.0-beta99 db=tsserver.sqlitedb
+    fi
+    converge "$ed-up-install" -e teamspeak_edition=$ed -e teamspeak_version="$prev"
+    client "$ed" "$(secret_of "$ed")" channelcreate keep-me >/dev/null || fail "$ed: channelcreate keep-me failed"
+
+    # Spec case 4: the update to the default version takes a snapshot.
+    converge "$ed-up-update" -e teamspeak_edition=$ed
+    runs_healthy "$ed" "$cur"
+    [ "$(snapshots | wc -l | tr -d ' ')" = 1 ] || { snapshots >&2; fail "$ed: not one snapshot after the update"; }
+    snap="$(snapshots)"
+    [[ "$snap" == [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-"$prev-to-$cur" ]] \
+      || fail "$ed: the snapshot is named $snap"
+    [ "$(hx cat "$dir/snapshots/$snap/version")" = "$prev" ] || fail "$ed: the snapshot's version is not $prev"
+    hx grep -qF -- ":$prev\"" "$dir/snapshots/$snap/compose.yaml" || fail "$ed: the snapshot's compose.yaml does not run $prev"
+    [ "$(hx stat -c '%U:%G %a' "$dir/snapshots" "$dir/snapshots/$snap" | sort -u)" = "root:root 700" ] \
+      || fail "$ed: the snapshot directories are not root:root 700"
+    [ "$(hx stat -c '%u:%g %a' "$dir/snapshots/$snap/data")" = "$(hx stat -c '%u:%g %a' "$dir/data")" ] \
+      || fail "$ed: the snapshot's data directory lacks the owner or mode of the data directory"
+    [ -z "$(hx find "$dir/snapshots/$snap/data" ! -user 9987)" ] || fail "$ed: a file of the snapshot is not owned by 9987"
+    hx test -s "$dir/snapshots/$snap/data/$db" || fail "$ed: the snapshot holds no $db"
+    echo "   $ed: the update to $cur took the snapshot $snap (owners and modes kept) and kept the channel"
+
+    refused_here "$ed-up-downgrade" "downgrade" -e teamspeak_edition=$ed -e teamspeak_version="$prev"
+    grep -qF teamspeak_restore_snapshot "$out/$ed-up-downgrade.log" \
+      || fail "$ed: the downgrade refusal does not point at teamspeak_restore_snapshot"
+
+    # Spec case 5: the snapshot restored, for one run.
+    once "$ed-up-restore" -e teamspeak_edition=$ed -e teamspeak_restore_snapshot="$snap"
+    runs_healthy "$ed" "$prev"
+    echo "   $ed: the snapshot restored brings back $prev with the channel"
+    refused_here "$ed-up-restore-again" "teamspeak_restore_snapshot" -e teamspeak_edition=$ed \
+      -e teamspeak_restore_snapshot="$snap"
+    unchanged "$ed-up-pinned" -e teamspeak_edition=$ed -e teamspeak_version="$prev"
+    echo "   $ed: the next run with $prev pinned changes nothing"
+
+    # Spec case 6: no edition switch, also when the record is lost.
+    refused_here "$ed-up-switch" "no migration" -e teamspeak_edition=$other
+    hx rm "$dir/edition"
+    refused_here "$ed-up-lost-record" "$db" -e teamspeak_edition=$other
+    grep -qF "no migration" "$out/$ed-up-lost-record.log" || fail "$ed: the lost record refusal does not say no migration"
+    refused_here "$ed-up-lost-record-same" "already holds" -e teamspeak_edition=$ed -e teamspeak_version="$prev"
+    hx sh -c "echo $ed >$dir/edition"
+    # A data directory with a server the role did not install (a volume
+    # mounted for a fresh teamspeak_dir) is not installed over.
+    refused_here "$ed-up-foreign-data" "already holds" -e teamspeak_edition=$ed -e teamspeak_version="$prev" \
+      -e teamspeak_dir=/opt/ts-fresh -e teamspeak_data_dir="$dir/data"
+    grep -qF teamspeak_import_dir "$out/$ed-up-foreign-data.log" || fail "$ed: the refusal does not point at teamspeak_import_dir"
+    hx test ! -e /opt/ts-fresh || fail "$ed: /opt/ts-fresh was created"
+
+    # Three more updates back and forth keep the newest two snapshots.
+    for count in 1 2 3; do
+      converge "$ed-up-again-$count" -e teamspeak_edition=$ed -e teamspeak_snapshots_keep=2
+      runs_healthy "$ed" "$cur"
+      [ "$count" = 3 ] || once "$ed-up-back-$count" -e teamspeak_edition=$ed -e teamspeak_restore_snapshot="$(snapshots | tail -n 1)"
+    done
+    [ "$(snapshots | wc -l | tr -d ' ')" = 2 ] || { snapshots >&2; fail "$ed: not 2 snapshots with teamspeak_snapshots_keep 2"; }
+    ! snapshots | grep -qxF -- "$snap" || fail "$ed: the oldest snapshot was kept"
+    echo "   $ed: three more updates keep the newest two snapshots"
+
+    # A failed update: a tag that does not exist.
+    fails "$ed-up-missing-tag" "$newer" -e teamspeak_edition=$ed -e teamspeak_version="$newer"
+    runs_healthy "$ed" "$cur"
+    [ "$(snapshots | wc -l | tr -d ' ')" = 2 ] || fail "$ed: the failed pull left a snapshot"
+    [ -z "$(hx find "$dir/snapshots" -mindepth 1 -maxdepth 1 -name '*.partial')" ] || fail "$ed: a partial snapshot is left"
+    echo "   $ed: an update to a missing tag fails, $cur runs on"
+
+    # A failed update after the snapshot: a server that does not start is
+    # rolled back to the snapshot.
+    hx docker commit --change 'ENTRYPOINT ["/nonexistent"]' teamspeak-teamspeak-1 "localhost/teamspeak-broken:$newer" >/dev/null
+    fails "$ed-up-rollback" "rolled back" -e teamspeak_edition=$ed -e teamspeak_image=localhost/teamspeak-broken \
+      -e teamspeak_version="$newer"
+    runs_healthy "$ed" "$cur"
+    [ "$(snapshots | wc -l | tr -d ' ')" = 3 ] || { snapshots >&2; fail "$ed: the rolled back update has no snapshot"; }
+    [ -z "$(hx find "$dir/snapshots" -mindepth 1 -maxdepth 1 ! -regex '.*[0-9]')" ] \
+      || { hx ls -la "$dir/snapshots" >&2; fail "$ed: the rollback left a directory beside the snapshots"; }
+    unchanged "$ed-up-after-rollback" -e teamspeak_edition=$ed
+    echo "   $ed: a server that does not start at $newer is rolled back to $cur"
+
+    # An update that stopped after its snapshot: refused until it is restored.
+    snap="$(snapshots | tail -n 1)"
+    marker "$cur" "$newer" "$snap"
+    refused_here "$ed-up-interrupted" "teamspeak_restore_interrupted" -e teamspeak_edition=$ed
+    once "$ed-up-restore-interrupted" -e teamspeak_edition=$ed -e teamspeak_restore_interrupted=true
+    runs_healthy "$ed" "$cur"
+    refused_here "$ed-up-nothing-interrupted" "teamspeak_restore_interrupted" -e teamspeak_edition=$ed \
+      -e teamspeak_restore_interrupted=true
+    echo "   $ed: an interrupted update is refused, then restored with teamspeak_restore_interrupted"
+
+    # An update that stopped during its snapshot: cleaned up, the run goes on.
+    snap="20260101T000000Z-$cur-to-$newer"
+    hx mkdir "$dir/snapshots/$snap.partial"
+    marker "$cur" "$newer" "$snap"
+    converge "$ed-up-partial" -e teamspeak_edition=$ed
+    runs_healthy "$ed" "$cur"
+    hx test ! -e "$dir/snapshots/$snap.partial" || fail "$ed: the partial snapshot is left"
+    echo "   $ed: an update stopped during its snapshot is cleaned up"
+
+    no_secrets
+  done
+}
+
 # All groups by default; NOIXDEV_INFRA_TEAMSPEAK_TESTS="refusals" runs only it.
-scenarios="${NOIXDEV_INFRA_TEAMSPEAK_TESTS:-refusals install reconfigure}"
+scenarios="${NOIXDEV_INFRA_TEAMSPEAK_TESTS:-refusals install reconfigure update}"
 for s in $scenarios; do
   case "$s" in
-    refusals | install | reconfigure) "test_$s" ;;
-    *) fail "unknown scenario group $s (refusals install reconfigure)" ;;
+    refusals | install | reconfigure | update) "test_$s" ;;
+    *) fail "unknown scenario group $s (refusals install reconfigure update)" ;;
   esac
 done
 echo "== all teamspeak tests passed"

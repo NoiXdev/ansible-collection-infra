@@ -95,11 +95,13 @@ argument_specs:
       teamspeak_restore_snapshot:
         type: str
         description: >-
-          Name of a snapshot directory to restore in this run; empty restores
-          nothing.
+          Name of a snapshot directory below teamspeak_dir/snapshots to
+          restore, for one run; empty restores nothing.
       teamspeak_restore_interrupted:
         type: bool
-        description: Finish a restore that stopped half way.
+        description: >-
+          Restore, for one run, the snapshot of an update that stopped after
+          it; refused when there is no such update.
       teamspeak_health_timeout:
         type: int
         description: Seconds to wait for the server to answer after a start.

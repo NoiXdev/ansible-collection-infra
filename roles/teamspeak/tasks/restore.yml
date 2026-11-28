@@ -1,0 +1,114 @@
+---
+# Puts the snapshot teamspeak_restore_path (snapshot.yml) back, with nothing
+# else than that variable and teamspeak_restore_version (its version) from its
+# includer: the server stopped; the snapshot's compose file put back; the
+# snapshot's data copied into teamspeak_data_dir/.teamspeak-restore, the
+# entries of the data directory moved aside to <snapshot>.replaced (the
+# database first) and the copy's moved in (the database last), so the data
+# directory itself stays (it may be a mountpoint) and holds a database only
+# when it is complete; the version record set to the snapshot's; then the
+# server started and checked with health.yml. The data set aside is removed
+# once the server is healthy. Never fails by itself: teamspeak_healthy says
+# whether TeamSpeak is healthy again, teamspeak_restore_error what failed
+# (empty when nothing did).
+- name: Restore the snapshot
+  block:
+    - name: Note that the restore has not failed
+      ansible.builtin.set_fact:
+        teamspeak_restore_error: ""
+        teamspeak_healthy: false
+        teamspeak_restore_aside: "{{ teamspeak_restore_path }}.replaced"
+
+    # Nothing may write to the data while it is replaced.
+    - name: Stop TeamSpeak for the restore
+      ansible.builtin.command:
+        argv: [docker, compose, stop]
+        chdir: "{{ teamspeak_dir }}"
+      changed_when: true
+
+    - name: Put the compose file of the snapshot back
+      ansible.builtin.copy:
+        src: "{{ teamspeak_restore_path }}/compose.yaml"
+        dest: "{{ teamspeak_compose_file }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0644"
+
+    # A restore stopped half way and run again finds the database in the
+    # data directory or in the copy, never in neither: the copy is made
+    # afresh, and what a first attempt set aside stays in its own directory.
+    - name: Put the data of the snapshot back
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          snapshot={{ teamspeak_restore_path | quote }}
+          data={{ teamspeak_data_dir | quote }}
+          db={{ teamspeak_db_files[teamspeak_edition] | quote }}
+          aside={{ teamspeak_restore_aside | quote }}
+          stage="$data/.teamspeak-restore"
+          if [ -e "$aside" ]; then aside="$aside-$(date -u +%Y%m%dT%H%M%SZ)"; fi
+          test -f "$snapshot/data/$db"
+          rm -rf -- "$stage"
+          cp -a -- "$snapshot/data" "$stage"
+          mkdir -m 0700 -- "$aside"
+          if [ -e "$data/$db" ]; then mv -- "$data/$db" "$aside/"; fi
+          for entry in "$data"/* "$data"/.[!.]* "$data"/..?*; do
+            if { [ -e "$entry" ] || [ -L "$entry" ]; } && [ "$entry" != "$stage" ]; then
+              mv -- "$entry" "$aside/"
+            fi
+          done
+          for entry in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
+            if { [ -e "$entry" ] || [ -L "$entry" ]; } && [ "${entry##*/}" != "$db" ]; then
+              mv -- "$entry" "$data/"
+            fi
+          done
+          mv -- "$stage/$db" "$data/"
+          rmdir -- "$stage"
+          chown --reference="$snapshot/data" -- "$data"
+          chmod --reference="$snapshot/data" -- "$data"
+          echo "$aside"
+      register: teamspeak_restore_data
+      changed_when: true
+
+    - name: Note where the replaced data is
+      ansible.builtin.set_fact:
+        teamspeak_restore_aside: "{{ teamspeak_restore_data.stdout_lines | last }}"
+
+    - name: Record the version of the snapshot
+      ansible.builtin.copy:
+        dest: "{{ teamspeak_version_record }}"
+        content: "{{ teamspeak_restore_version }}\n"
+        owner: root
+        group: root
+        mode: "0644"
+
+    # The restored database is the snapshot's version's, so nothing upgrades.
+    - name: Start TeamSpeak {{ teamspeak_restore_version }}
+      community.docker.docker_compose_v2:
+        project_src: "{{ teamspeak_dir }}"
+        state: present
+        pull: missing
+        remove_orphans: true
+
+    - name: Check the health of TeamSpeak {{ teamspeak_restore_version }}
+      ansible.builtin.include_tasks: health.yml
+
+    - name: Note a restored server that is not healthy
+      ansible.builtin.set_fact:
+        teamspeak_restore_error: >-
+          TeamSpeak {{ teamspeak_restore_version }} is not healthy within
+          {{ teamspeak_health_timeout }} seconds ({{ teamspeak_health_reason }})
+      when: not teamspeak_healthy
+
+    - name: Remove the replaced data
+      ansible.builtin.file:
+        path: "{{ teamspeak_restore_aside }}"
+        state: absent
+      when: teamspeak_healthy
+
+  rescue:
+    - name: Note the failed restore
+      ansible.builtin.set_fact:
+        teamspeak_healthy: false
+        teamspeak_restore_error: "{{ teamspeak_failure | trim }}"

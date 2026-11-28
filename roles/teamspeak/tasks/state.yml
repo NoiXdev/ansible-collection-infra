@@ -1,7 +1,24 @@
 ---
-# Reads the records of the installation in teamspeak_dir and sets
-# teamspeak_state: install (nothing installed yet) or reconfigure (installed,
-# its edition and version recorded). Changes nothing.
+# Reads the installation in teamspeak_dir and sets teamspeak_state:
+#   install      nothing installed yet (no edition record)
+#   reconfigure  installed at teamspeak_version
+#   update       installed at an older version than teamspeak_version
+#   restore      a snapshot to put back (teamspeak_restore_path): the one
+#                teamspeak_restore_snapshot names, or with
+#                teamspeak_restore_interrupted the one of an update that
+#                stopped after its snapshot
+# Also sets teamspeak_installed, teamspeak_installed_edition and
+# teamspeak_installed_version (empty without their records),
+# teamspeak_update_in_progress (the parsed marker of an update that did not
+# finish, empty without one) and, for a restore, teamspeak_restore_version.
+# Refuses, before any change: another edition than the recorded one, or a data
+# directory with the other edition's database (there is no migration); a data
+# directory with a server the role has no record of (unless an import is asked
+# for); a downgrade; an installation without its database; an update that
+# stopped after its snapshot, until it is restored or its marker removed; the
+# restore variables where they do not apply. Last, after every refusal, it
+# cleans up an update that stopped before its snapshot was complete (nothing
+# had changed; the server may be stopped, and the run starts it again).
 - name: Read the records of the installation
   ansible.builtin.slurp:
     src: "{{ item }}"
@@ -11,8 +28,346 @@
   register: teamspeak_records
   failed_when: false
 
+- name: Look for the databases of both editions in the data directory
+  ansible.builtin.stat:
+    path: "{{ teamspeak_data_dir }}/{{ teamspeak_db_files[item] }}"
+    get_checksum: false
+  loop: [ts3, ts6]
+  register: teamspeak_db_stats
+
+# It holds no secret. The role's own starts with the role's header.
+- name: Read the compose file
+  ansible.builtin.slurp:
+    src: "{{ teamspeak_compose_file }}"
+  register: teamspeak_compose_read
+  failed_when: false
+
+# Left by a run that stopped during an update (update.yml). Not secret: the
+# versions, the snapshot and the time.
+- name: Read the marker of an update in progress
+  ansible.builtin.slurp:
+    src: "{{ teamspeak_update_marker }}"
+  register: teamspeak_update_marker_read
+  failed_when: false
+
+# Whether it exists, which a read that failed (a directory) does not tell.
+- name: Look for the marker of an update in progress
+  ansible.builtin.stat:
+    path: "{{ teamspeak_update_marker }}"
+    get_checksum: false
+  register: teamspeak_update_marker_stat
+
 - name: Note the state of the installation
   ansible.builtin.set_fact:
+    teamspeak_installed: "{{ teamspeak_records.results[0].content is defined }}"
     teamspeak_installed_edition: "{{ teamspeak_records.results[0].content | default('') | b64decode | trim }}"
     teamspeak_installed_version: "{{ teamspeak_records.results[1].content | default('') | b64decode | trim }}"
-    teamspeak_state: "{{ 'reconfigure' if teamspeak_records.results[0].content is defined else 'install' }}"
+    teamspeak_db_present:
+      ts3: "{{ teamspeak_db_stats.results[0].stat.exists }}"
+      ts6: "{{ teamspeak_db_stats.results[1].stat.exists }}"
+    teamspeak_update_in_progress: {}
+
+- name: Refuse another edition than the installed one
+  ansible.builtin.fail:
+    msg: >-
+      {{ teamspeak_dir }} holds an installation of
+      {{ teamspeak_installed_edition }} (recorded in
+      {{ teamspeak_edition_record }}), and teamspeak_edition is
+      {{ teamspeak_edition }}: there is no migration between TeamSpeak 3 and
+      TeamSpeak 6. Keep teamspeak_edition {{ teamspeak_installed_edition }},
+      or for a fresh {{ teamspeak_edition }} server use another teamspeak_dir
+      and teamspeak_data_dir, or remove the installation in
+      {{ teamspeak_dir }} first. The role changes nothing.
+  when:
+    - teamspeak_installed | bool
+    - teamspeak_installed_edition != teamspeak_edition
+
+# Also covers a lost edition record.
+- name: Refuse a data directory with the other edition's database
+  ansible.builtin.fail:
+    msg: >-
+      {{ teamspeak_data_dir }} holds
+      {{ teamspeak_db_files[teamspeak_other_edition] }}, the database of
+      {{ teamspeak_other_edition }}, and teamspeak_edition is
+      {{ teamspeak_edition }}: there is no migration between TeamSpeak 3 and
+      TeamSpeak 6. Keep teamspeak_edition {{ teamspeak_other_edition }}, or
+      for a fresh {{ teamspeak_edition }} server use another teamspeak_dir and
+      teamspeak_data_dir, or remove that data first. The role changes nothing.
+  when: teamspeak_db_present[teamspeak_other_edition] | bool
+
+# An install would start that server as a new one and hand out another admin
+# key. The role's own install that did not finish (its compose file, no
+# version record yet) is run again.
+- name: Refuse a data directory with a server the role has no record of
+  ansible.builtin.fail:
+    msg: >-
+      {{ teamspeak_data_dir }} already holds a TeamSpeak server
+      ({{ teamspeak_db_files[teamspeak_edition] }}), but {{ teamspeak_dir }}
+      has no record that the role installed it ({{ teamspeak_edition_record }}
+      is missing), so an install would take it for a new server and hand out
+      another admin key. To take that server over, set teamspeak_import_dir
+      to a copy of its data and use an empty teamspeak_data_dir; for a fresh
+      server, remove the data in {{ teamspeak_data_dir }} or use another
+      teamspeak_data_dir. If the role installed this server and only the
+      record is lost, write {{ teamspeak_edition }} into
+      {{ teamspeak_edition_record }}. The role changes nothing.
+  when:
+    - not teamspeak_installed | bool
+    - teamspeak_db_present[teamspeak_edition] | bool
+    - teamspeak_import_dir | string | length == 0
+    - not teamspeak_role_install_unfinished | bool
+  vars:
+    teamspeak_role_install_unfinished: >-
+      {{ teamspeak_records.results[1].content is not defined
+         and '# Managed by the noixdev.infra.teamspeak role' in (teamspeak_compose_read.content | default('') | b64decode) }}
+
+# A marker that is not YAML, or lacks a field, is refused below.
+- name: Parse the marker of an update in progress
+  when: teamspeak_update_marker_stat.stat.exists
+  block:
+    - name: Note the marker of the update in progress
+      ansible.builtin.set_fact:
+        teamspeak_update_in_progress: >-
+          {{ teamspeak_marker_yaml
+             if teamspeak_marker_yaml is mapping
+                and teamspeak_marker_yaml['from'] | default('', true) | string is match(teamspeak_version_patterns[teamspeak_edition])
+                and teamspeak_marker_yaml['to'] | default('', true) | string is match(teamspeak_version_patterns[teamspeak_edition])
+                and teamspeak_marker_yaml['snapshot'] | default('', true) | string is match(teamspeak_snapshot_pattern)
+             else {'invalid': true} }}
+      vars:
+        teamspeak_marker_yaml: "{{ teamspeak_update_marker_read.content | b64decode | from_yaml }}"
+  rescue:
+    - name: Note a marker of an update in progress that is not YAML
+      ansible.builtin.set_fact:
+        teamspeak_update_in_progress: {invalid: true}
+
+- name: Refuse a marker of an update in progress the role did not write
+  ansible.builtin.fail:
+    msg: >-
+      {{ teamspeak_update_marker }} exists, but it is not YAML or lacks from,
+      to or snapshot, so the role cannot tell how far the TeamSpeak update in
+      {{ teamspeak_dir }} got and changes nothing. Check TeamSpeak and the
+      snapshots in {{ teamspeak_snapshot_dir }}, then remove it (rm
+      {{ teamspeak_update_marker }}).
+  when: teamspeak_update_in_progress.invalid | default(false)
+
+- name: Look for the snapshot of the update in progress
+  ansible.builtin.stat:
+    path: "{{ teamspeak_snapshot_dir }}/{{ teamspeak_update_in_progress['snapshot'] }}"
+    get_checksum: false
+  register: teamspeak_interrupted_snapshot
+  when: teamspeak_update_in_progress | length > 0
+
+# The snapshot complete (renamed from <name>.partial): the compose file may
+# be the new version's, and the database upgraded or half upgraded. Rolling
+# back on its own would lose what changed since, if the update had in fact
+# finished; the owner decides.
+- name: Note whether an update stopped after its snapshot
+  ansible.builtin.set_fact:
+    teamspeak_update_interrupted: >-
+      {{ teamspeak_update_in_progress | length > 0
+         and teamspeak_interrupted_snapshot.stat.isdir | default(false) }}
+
+- name: Refuse to run after an interrupted update
+  ansible.builtin.fail:
+    msg: >-
+      {{ teamspeak_update_marker }} exists: the TeamSpeak update from
+      {{ teamspeak_update_in_progress['from'] }} to
+      {{ teamspeak_update_in_progress['to'] }} did not finish (the run that
+      started it on {{ teamspeak_update_in_progress['time'] | default('?') }}
+      stopped after its snapshot
+      {{ teamspeak_snapshot_dir }}/{{ teamspeak_update_in_progress['snapshot'] }}).
+      TeamSpeak in {{ teamspeak_dir }} may run either version or neither, with
+      a database the new version may have upgraded; the role changes nothing.
+      To go back to {{ teamspeak_update_in_progress['from'] }}, set
+      teamspeak_restore_interrupted: true for one run (it restores that
+      snapshot); or remove {{ teamspeak_update_marker }} to keep TeamSpeak as
+      it is now, and the next run updates again.
+  when:
+    - teamspeak_update_interrupted | bool
+    - not teamspeak_restore_interrupted | bool
+
+# A variable left set must never turn a later interruption into a restore of
+# its own.
+- name: Refuse teamspeak_restore_interrupted without an interrupted update
+  ansible.builtin.fail:
+    msg: >-
+      teamspeak_restore_interrupted is set, but there is no interrupted update
+      in {{ teamspeak_dir }}{{ (' (' ~ teamspeak_update_marker ~ ' records an update that stopped before'
+      ~ ' its snapshot was complete, when nothing had changed; the next run without the variable cleans'
+      ~ ' it up)') if teamspeak_update_in_progress | length > 0 else '' }}. Remove the variable; it is
+      for one run. The role changes nothing.
+  when:
+    - teamspeak_restore_interrupted | bool
+    - not teamspeak_update_interrupted | bool
+
+- name: Refuse both restore variables
+  ansible.builtin.fail:
+    msg: >-
+      teamspeak_restore_interrupted and teamspeak_restore_snapshot are both
+      set: set one of them, for one run. The role changes nothing.
+  when:
+    - teamspeak_restore_interrupted | bool
+    - teamspeak_restore_snapshot | string | length > 0
+
+- name: Refuse teamspeak_restore_snapshot without an installation
+  ansible.builtin.fail:
+    msg: >-
+      teamspeak_restore_snapshot is set, but nothing is installed in
+      {{ teamspeak_dir }} to restore it into. Remove the variable. The role
+      changes nothing.
+  when:
+    - teamspeak_restore_snapshot | string | length > 0
+    - not teamspeak_installed | bool
+
+- name: Note the snapshot to restore
+  ansible.builtin.set_fact:
+    teamspeak_restore_path: >-
+      {{ (teamspeak_snapshot_dir ~ '/' ~ teamspeak_update_in_progress['snapshot']) if teamspeak_restore_interrupted | bool
+         else (teamspeak_snapshot_dir ~ '/' ~ teamspeak_restore_snapshot) if teamspeak_restore_snapshot | string | length > 0
+         else '' }}
+
+- name: Check the snapshot to restore
+  when: teamspeak_restore_path | length > 0
+  block:
+    - name: Look for what the restore needs
+      ansible.builtin.stat:
+        path: "{{ teamspeak_restore_path }}/{{ item }}"
+        get_checksum: false
+      loop:
+        - data/{{ teamspeak_db_files[teamspeak_edition] }}
+        - compose.yaml
+        - version
+      register: teamspeak_restore_needs
+
+    - name: Find the snapshots
+      ansible.builtin.find:
+        paths: "{{ teamspeak_snapshot_dir }}"
+        file_type: directory
+        patterns: ["{{ teamspeak_snapshot_pattern }}"]
+        use_regex: true
+      register: teamspeak_snapshots_found
+
+    - name: Refuse a snapshot that is not complete
+      ansible.builtin.fail:
+        msg: >-
+          The snapshot {{ teamspeak_restore_path }} lacks
+          {{ teamspeak_restore_needs.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }},
+          so the role cannot restore it and changes nothing. The snapshots in
+          {{ teamspeak_snapshot_dir }}:
+          {{ teamspeak_snapshots_found.files | map(attribute='path') | map('basename') | sort | join(', ') or 'none' }}.
+      when: teamspeak_restore_needs.results | rejectattr('stat.exists') | list | length > 0
+
+    - name: Read the version of the snapshot
+      ansible.builtin.slurp:
+        src: "{{ teamspeak_restore_path }}/version"
+      register: teamspeak_restore_version_read
+
+    - name: Note the version of the snapshot
+      ansible.builtin.set_fact:
+        teamspeak_restore_version: "{{ teamspeak_restore_version_read.content | b64decode | trim }}"
+
+    - name: Refuse a snapshot of a version the role does not run
+      ansible.builtin.fail:
+        msg: >-
+          {{ teamspeak_restore_path }}/version holds
+          '{{ teamspeak_restore_version }}', not a version of
+          {{ teamspeak_edition }}, so the role cannot restore it and changes
+          nothing.
+      when: teamspeak_restore_version is not match(teamspeak_version_patterns[teamspeak_edition])
+
+    # The variable left set after its run: every run would put the data of
+    # the snapshot back and lose what changed since.
+    - name: Refuse to restore a snapshot of the version that runs
+      ansible.builtin.fail:
+        msg: >-
+          teamspeak_restore_snapshot is {{ teamspeak_restore_snapshot }}, a
+          snapshot of {{ teamspeak_restore_version }}, and TeamSpeak
+          {{ teamspeak_installed_version }} is installed in {{ teamspeak_dir }}
+          already: it was restored, and another restore would lose what
+          changed since. Remove teamspeak_restore_snapshot (it is for one
+          run). The role changes nothing.
+      when:
+        - teamspeak_restore_snapshot | string | length > 0
+        - teamspeak_restore_version == teamspeak_installed_version
+
+- name: Check the installed version
+  when:
+    - teamspeak_installed | bool
+    - teamspeak_restore_path | length == 0
+  vars:
+    teamspeak_version_a: "{{ teamspeak_version_effective }}"
+    teamspeak_version_b: "{{ teamspeak_installed_version }}"
+  block:
+    - name: Refuse a version record the role did not write
+      ansible.builtin.fail:
+        msg: >-
+          {{ teamspeak_version_record }} holds '{{ teamspeak_installed_version }}',
+          not a version of {{ teamspeak_edition }}, so the role cannot tell
+          which TeamSpeak runs in {{ teamspeak_dir }} and changes nothing.
+          Write the version that runs (the tag of the image in
+          {{ teamspeak_compose_file }}) into it.
+      when: teamspeak_installed_version is not match(teamspeak_version_patterns[teamspeak_edition])
+
+    - name: Find the snapshots for a downgrade
+      ansible.builtin.find:
+        paths: "{{ teamspeak_snapshot_dir }}"
+        file_type: directory
+        patterns: ["{{ teamspeak_snapshot_pattern }}"]
+        use_regex: true
+      register: teamspeak_snapshots_found
+      when: teamspeak_version_cmp | int < 0
+
+    # TeamSpeak upgrades its database on start and cannot go back.
+    - name: Refuse a downgrade
+      ansible.builtin.fail:
+        msg: >-
+          teamspeak_version {{ teamspeak_version_effective }} is older than
+          {{ teamspeak_installed_version }}, the version installed in
+          {{ teamspeak_dir }}: a downgrade is not possible, as TeamSpeak
+          upgrades its database on start and cannot go back. Pin
+          {{ teamspeak_installed_version }} or newer, or go back to the data of
+          an older version by setting teamspeak_restore_snapshot, for one run,
+          to one of the snapshots taken before the updates (in
+          {{ teamspeak_snapshot_dir }}:
+          {{ teamspeak_snapshots_found.files | map(attribute='path') | map('basename') | sort | join(', ') or 'none' }}).
+          The role changes nothing.
+      when: teamspeak_version_cmp | int < 0
+
+    # A start on an empty data directory would make a new server: a volume
+    # that is not mounted, or a restore that stopped half way (it moves the
+    # database out first and in last).
+    - name: Refuse an installation without its database
+      ansible.builtin.fail:
+        msg: >-
+          TeamSpeak {{ teamspeak_installed_version }} is installed in
+          {{ teamspeak_dir }}, but {{ teamspeak_data_dir }} holds no
+          {{ teamspeak_db_files[teamspeak_edition] }}: a start would make a
+          new, empty server. Is the volume mounted? Did a restore stop half way
+          (then set teamspeak_restore_snapshot to that snapshot again, for one
+          run)? The role changes nothing.
+      when: not teamspeak_db_present[teamspeak_edition] | bool
+
+# After every refusal: the server was stopped at most, and the partial
+# snapshot is all that changed.
+- name: Clean up an update that stopped during its snapshot
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ teamspeak_snapshot_dir }}/{{ teamspeak_update_in_progress['snapshot'] | default('') }}.partial"
+    - "{{ teamspeak_update_marker }}"
+  when:
+    - teamspeak_update_in_progress | length > 0
+    - not teamspeak_update_interrupted | bool
+
+- name: Decide what to do
+  ansible.builtin.set_fact:
+    teamspeak_state: >-
+      {{ 'restore' if teamspeak_restore_path | length > 0
+         else 'install' if not teamspeak_installed | bool
+         else 'update' if teamspeak_version_cmp | int > 0
+         else 'reconfigure' }}
+  vars:
+    teamspeak_version_a: "{{ teamspeak_version_effective }}"
+    teamspeak_version_b: "{{ teamspeak_installed_version }}"

@@ -1,0 +1,65 @@
+---
+# The snapshot before an update, with the server stopped:
+# teamspeak_snapshot_next (named by update.yml, in teamspeak_snapshot_dir,
+# root's, 0700: the data holds the server's keys) with
+#   data/         a copy of teamspeak_data_dir with owners and modes (cp -a)
+#   compose.yaml  the compose file the installed version ran with
+#   version       the installed version
+# Made below <name>.partial and renamed once complete; sets teamspeak_snapshot
+# last, so a failure before that has changed nothing but the partial
+# directory, which the caller removes.
+- name: Create the snapshot directory
+  ansible.builtin.file:
+    path: "{{ teamspeak_snapshot_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# The name holds the current second, so it is new; the leftover of a run
+# stopped while it was made is named in the marker, which state.yml cleans up
+# on the next run.
+- name: Create the partial snapshot
+  ansible.builtin.file:
+    path: "{{ teamspeak_snapshot_next }}.partial"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Copy the data of TeamSpeak
+  ansible.builtin.command:
+    argv: [cp, -a, --, "{{ teamspeak_data_dir }}", "{{ teamspeak_snapshot_next }}.partial/data"]
+  changed_when: true
+
+- name: Keep the compose file with the snapshot
+  ansible.builtin.copy:
+    src: "{{ teamspeak_compose_file }}"
+    dest: "{{ teamspeak_snapshot_next }}.partial/compose.yaml"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Keep the version with the snapshot
+  ansible.builtin.copy:
+    dest: "{{ teamspeak_snapshot_next }}.partial/version"
+    content: "{{ teamspeak_installed_version }}\n"
+    owner: root
+    group: root
+    mode: "0600"
+
+# Not into a snapshot of that name (the same second), which mv would move it
+# into.
+- name: Complete the snapshot
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      snapshot={{ teamspeak_snapshot_next | quote }}
+      if [ -e "$snapshot" ]; then echo "Error: $snapshot exists" >&2; exit 1; fi
+      mv "$snapshot.partial" "$snapshot"
+  changed_when: true
+
+- name: Note the snapshot
+  ansible.builtin.set_fact:
+    teamspeak_snapshot: "{{ teamspeak_snapshot_next }}"

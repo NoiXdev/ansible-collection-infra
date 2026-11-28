@@ -52,3 +52,48 @@ teamspeak_query_host_port: "{{ teamspeak_query_raw_port if teamspeak_edition == 
 # The secret the helper logs in with: the admin password (raw query) or the
 # API key (HTTP query).
 teamspeak_query_secret: "{{ teamspeak_query_admin_password if teamspeak_edition == 'ts3' else teamspeak_query_api_key }}"
+
+# The database file of each edition: a data directory that holds the other
+# edition's is refused (there is no migration).
+teamspeak_db_files:
+  ts3: ts3server.sqlitedb
+  ts6: tsserver.sqlitedb
+teamspeak_other_edition: "{{ 'ts6' if teamspeak_edition == 'ts3' else 'ts3' }}"
+
+# The marker of an update in progress (YAML: from, to, snapshot, time),
+# written before the server is stopped and removed once the update is
+# healthy or rolled back: only a run that stopped leaves it.
+teamspeak_update_marker: "{{ teamspeak_dir }}/update-in-progress"
+# Snapshots taken before updates (root, 0700: the data holds the server's
+# keys): <UTC time>-<from>-to-<to>/ with data/ (cp -a), compose.yaml and
+# version. One being made is <name>.partial; the data a restore replaced
+# waits in <name>.replaced until the restored server is healthy.
+teamspeak_snapshot_dir: "{{ teamspeak_dir }}/snapshots"
+teamspeak_snapshot_version_pattern: '[0-9]+[.][0-9]+[.][0-9]+(-beta[0-9]+([.][0-9]+)?)?'
+teamspeak_snapshot_pattern: >-
+  ^[0-9]{8}T[0-9]{6}Z-{{ teamspeak_snapshot_version_pattern }}-to-{{ teamspeak_snapshot_version_pattern }}$
+
+# TeamSpeak's version order, the one place it is decided (update, downgrade
+# refusal): -1, 0 or 1 for teamspeak_version_a against teamspeak_version_b,
+# which the task that uses it sets. X.Y.Z compare as numbers; a -betaN[.M]
+# sorts by (N, M) below the X.Y.Z it leads to, so a stable 6.0.0 is above
+# every 6.0.0-beta.
+teamspeak_version_cmp: >-
+  {%- macro key(v) -%}
+  {%- set p = ((v | string) | regex_findall('^([0-9]+)[.]([0-9]+)[.]([0-9]+)(-beta([0-9]+)([.]([0-9]+))?)?$')
+               + [['0', '0', '0', '', '0', '', '0']]) | first -%}
+  {{- '%09d.%09d.%09d.%d.%09d.%09d' | format(p[0] | int, p[1] | int, p[2] | int, 0 if p[3] else 1, p[4] | int, p[6] | int) -}}
+  {%- endmacro -%}
+  {%- set a = key(teamspeak_version_a) -%}
+  {%- set b = key(teamspeak_version_b) -%}
+  {{ 1 if a > b else (-1 if a < b else 0) }}
+
+# In a rescue: the failed task and its error, one line (a command's last
+# stderr line with an error, else the module's message). The tasks that hold
+# a secret are no_log, so their message holds none.
+teamspeak_failure: >-
+  {%- set stderr = (ansible_failed_result.stderr | default('') | trim).splitlines() -%}
+  {{ ansible_failed_task.name }}:
+  {{ ((stderr | select('search', '(?i)error') | list) or stderr or ['']) | last | trim
+     if ansible_failed_result.msg | default('') is search('non-zero return code')
+     else ((ansible_failed_result.msg | default('') | trim).splitlines() or ['']) | first }}
