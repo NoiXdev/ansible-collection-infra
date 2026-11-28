@@ -22,6 +22,38 @@
   the other container roles. Coming from a role that set `watchtower_image` with a tag: set
   `watchtower_version` instead. Without `TZ` before, the schedule ran in UTC; it now runs in the
   host's zone, and `watchtower_timezone: Etc/UTC` keeps the old time.
+- `teamspeak`: new role that runs a TeamSpeak voice server in Docker Compose as one project in
+  `teamspeak_dir` (default `/opt/teamspeak`). It needs Docker. `teamspeak_edition` is `ts3`
+  (default; image `docker.io/library/teamspeak`, `teamspeak_version` default `3.13.9`, 3.13.0 or
+  newer, amd64 only) or `ts6` (`docker.io/teamspeaksystems/teamspeak6-server`, default
+  `6.0.0-beta14`, a beta whose license ends every few months); `teamspeak_image` overrides the
+  image; no `latest`; the edition is fixed once installed. On a host that is not amd64, TS3 is
+  refused unless `teamspeak_ts3_allow_emulation` (default `false`) is true. The role installs
+  nothing until `teamspeak_license_accepted` (default `false`) is true. `teamspeak_query_admin_password`
+  is required, and for TS6 `teamspeak_query_api_key`; both and `teamspeak_env` (default `{}`) go
+  into an env file of mode `0600`, never into the compose file or the output, and `$`, `#` and `%`
+  in them reach the server unchanged. `teamspeak_license_file` (default empty) installs a
+  `licensekey.dat`. Voice (`teamspeak_voice_port`, default `9987`, UDP) and file transfer
+  (`teamspeak_filetransfer_port`, default `30033`) are published on `teamspeak_bind_ip` (default
+  empty: all addresses); the query the role speaks (`teamspeak_query_raw_port`, default `10011`,
+  TS3; `teamspeak_query_http_port`, default `10080`, TS6) is published on `127.0.0.1` only, the
+  SSH query (`teamspeak_query_ssh_port`, default `10022`) on `teamspeak_query_bind_ip` (default
+  `127.0.0.1`). `teamspeak_query_allowlist` (default `[]`) adds to the query allowlist.
+  `teamspeak_data_dir` (default `<teamspeak_dir>/data`) can be a mountpoint
+  (`teamspeak_data_dir_mountpoint`, default `false`, refuses every run while it is not). An
+  install refuses a port that another process holds, naming it. The privilege key of the Server
+  Admin group is written once to `<teamspeak_dir>/admin-privilege-key.txt` (mode `0600`) and not
+  again after it is deleted. The server's own logs in `<teamspeak_data_dir>/logs` hold it too (both editions) until they are rotated or deleted: delete them after the first use. A newer `teamspeak_version` is
+  an update with a snapshot in `<teamspeak_dir>/snapshots` first (`teamspeak_snapshots_keep`,
+  default `3`) and a rollback when the new version does not come up healthy within
+  `teamspeak_health_timeout` (default `120` seconds); a downgrade is refused.
+  `teamspeak_restore_snapshot` (default empty) restores a snapshot for one run and
+  `teamspeak_restore_interrupted` (default `false`) the snapshot of an update that did not finish;
+  a restore run changes nothing else, not even the env file. `teamspeak_import_dir` (default empty)
+  imports the data of an existing server of the same edition once into an empty installation, with
+  virtual server 1 on the container's voice port; a server without it is refused. With TS6
+  `teamspeak_license_warn_days` (default `21`; `0` switches it off) warns that the license ends
+  soon or has ended.
 - Tests: `tests/all.sh -j N` runs up to N entries at the same time within a RAM budget for the
   Docker VM, and `tests/attest.sh` runs with `ATTEST_JOBS` (default 4). `pulsix_agent`,
   `vaultwarden`, `postal`, `waf`, `varnish` and `graylog` run once per Ubuntu release, as the

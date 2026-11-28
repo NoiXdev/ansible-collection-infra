@@ -24,6 +24,7 @@ are on the documentation site.
 | `portainer` | Portainer server or agent; an agent can register itself as an environment on a server through its API (`portainer_agent_register_url`, `portainer_agent_register_api_token`, see the role's argument specs) |
 | `dashy` | Dashy start page from configuration, behind Traefik |
 | `watchtower` | Watchtower that updates containers which opt in by label, on a schedule |
+| `teamspeak` | A TeamSpeak 3 or 6 voice server, with updates, snapshots and the import of an existing one |
 | `dns` | CoreDNS for internal names on private addresses, forwarding the rest |
 | `harbor` | Harbor registry behind Traefik, with safe upgrades and backup scripts |
 | `cloudpanel` | CloudPanel installed and kept updated: CloudPanel and system updates, reboots when required, health checks, error pages and a maintenance switch |

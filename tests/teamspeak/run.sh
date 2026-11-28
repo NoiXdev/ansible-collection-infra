@@ -221,6 +221,21 @@ time.sleep(86400)' >/dev/null 2>&1
 
     no_secrets "$key"
     echo "   $ed: no secret, privilege key or token line in the logs"
+
+    # Not an assertion: where the server's own logs (<data>/logs/) hold the
+    # privilege key, the README says so. Only file names are printed.
+    hx sh -c "grep -rl -- 'token=' $dir/data/logs 2>/dev/null || true" >"$out/$ed-serverlog-token-files.txt"
+    if [ -s "$out/$ed-serverlog-token-files.txt" ]; then
+      echo "   $ed: the server's own logs hold a privilege key line, in: $(sed 's|.*/||' "$out/$ed-serverlog-token-files.txt" | tr '\n' ' ')"
+    else
+      echo "   $ed: the server's own logs hold no privilege key line"
+    fi
+    hx sh -c "grep -rlF -- '$key' $dir/data/logs 2>/dev/null || true" >"$out/$ed-serverlog-key-files.txt"
+    if [ -s "$out/$ed-serverlog-key-files.txt" ]; then
+      echo "   $ed: the privilege key itself is in the server's own logs"
+    else
+      echo "   $ed: the privilege key itself is not in the server's own logs"
+    fi
   done
 }
 
