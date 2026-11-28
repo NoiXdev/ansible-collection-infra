@@ -1,0 +1,106 @@
+---
+# The privilege key of the Server Admin group for the owner's first login, in
+# teamspeak_privilege_key_file (root, 0600), once per installation: the
+# record teamspeak_privilege_key_record says it was handed out, so a run
+# after the owner deleted the file neither writes it again nor makes a new
+# one. The server prints the key once, on its first start; when the log does
+# not hold it (rotated, or a container made anew after a failed install), the
+# helper makes one through the query. Nothing of the log and no key reaches
+# the output: every task that holds one is no_log.
+- name: Check whether the privilege key was handed out
+  ansible.builtin.stat:
+    path: "{{ teamspeak_privilege_key_record }}"
+  register: teamspeak_privilege_key_handed_out
+
+- name: Hand out the privilege key
+  when: not teamspeak_privilege_key_handed_out.stat.exists
+  block:
+    - name: Note when the search for the privilege key starts
+      ansible.builtin.set_fact:
+        teamspeak_privilege_key_start: "{{ now().timestamp() }}"
+
+    # The first start's log also holds the query admin login the server
+    # made; the role's credentials replace it.
+    - name: Read the privilege key from the server's log
+      ansible.builtin.command:
+        argv: [docker, compose, logs, --no-color, --no-log-prefix, "{{ teamspeak_service }}"]
+        chdir: "{{ teamspeak_dir }}"
+      register: teamspeak_server_log
+      until: >-
+        ((teamspeak_server_log.stdout | default('')) ~ (teamspeak_server_log.stderr | default(''))) is search('token=[A-Za-z0-9+/]')
+        or now().timestamp() - teamspeak_privilege_key_start | float >= teamspeak_health_timeout | int
+      retries: "{{ (teamspeak_health_timeout | int / 3) | round(0, 'ceil') | int + 1 }}"
+      delay: 3
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Note the privilege key of the log
+      ansible.builtin.set_fact:
+        teamspeak_privilege_key: >-
+          {{ (teamspeak_log_text | regex_findall('token=([A-Za-z0-9+/=]+)') + ['']) | first }}
+      vars:
+        teamspeak_log_text: "{{ teamspeak_server_log.stdout | default('') }}\n{{ teamspeak_server_log.stderr | default('') }}"
+      no_log: true
+
+    - name: Make a privilege key through the query
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ teamspeak_helper }}"
+          - --edition
+          - "{{ teamspeak_edition }}"
+          - --port
+          - "{{ teamspeak_query_host_port }}"
+          - tokenadd
+      environment:
+        TEAMSPEAK_QUERY_SECRET: "{{ teamspeak_query_secret }}"
+      register: teamspeak_tokenadd
+      changed_when: true
+      failed_when: false
+      no_log: true
+      when: teamspeak_privilege_key | length == 0
+
+    - name: Fail when no privilege key could be made
+      ansible.builtin.fail:
+        msg: >-
+          The server's log holds no privilege key, and making one through the
+          query failed ({{ teamspeak_tokenadd.stderr | default('') | trim }}).
+          TeamSpeak runs in {{ teamspeak_dir }}; run the role again to retry.
+      when:
+        - teamspeak_privilege_key | length == 0
+        - teamspeak_tokenadd.rc | default(1) != 0
+
+    - name: Report the privilege key made through the query
+      ansible.builtin.debug:
+        msg: >-
+          The server's log holds no privilege key (it is printed on the first
+          start only), so the role made one for the Server Admin group
+          through the query.
+      when: teamspeak_privilege_key | length == 0
+
+    - name: Write the privilege key
+      ansible.builtin.copy:
+        dest: "{{ teamspeak_privilege_key_file }}"
+        content: "{{ (teamspeak_privilege_key if teamspeak_privilege_key | length > 0 else teamspeak_tokenadd.stdout | trim) ~ '\n' }}"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    - name: Record that the privilege key was handed out
+      ansible.builtin.copy:
+        dest: "{{ teamspeak_privilege_key_record }}"
+        content: ""
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Report where the privilege key is
+      ansible.builtin.debug:
+        msg: >-
+          The privilege key of the Server Admin group is in
+          {{ teamspeak_privilege_key_file }}: use it once in the TeamSpeak
+          client (Permissions, Use Privilege Key), then delete the file. The
+          role does not write it again.

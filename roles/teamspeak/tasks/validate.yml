@@ -110,9 +110,11 @@
     that:
       - teamspeak_env is mapping
       - teamspeak_env.keys() | reject('match', '^[A-Za-z_][A-Za-z0-9_]*\Z') | list | length == 0
+      - teamspeak_env.values() | map('string') | select('search', '[\r\n]') | list | length == 0
     fail_msg: >-
       teamspeak_env must be a mapping whose keys are environment variable
-      names. The role changes nothing.
+      names and whose values hold no line break (each is one line of the env
+      file). The values are not shown. The role changes nothing.
     quiet: true
 
 - name: Check the numbers

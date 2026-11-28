@@ -1,0 +1,47 @@
+---
+# A fresh install: the ports checked, the files written, the first start on an
+# empty data directory (the server makes its database), the server healthy
+# with the role's credentials, the privilege key handed out, and the edition
+# and version recorded last: until then a run is an install again, which
+# writes the same files and finds the running server.
+- name: Check that the ports are free
+  ansible.builtin.include_tasks: ports.yml
+
+- name: Write the files
+  ansible.builtin.include_tasks: files.yml
+
+- name: Start TeamSpeak
+  community.docker.docker_compose_v2:
+    project_src: "{{ teamspeak_dir }}"
+    state: present
+    pull: missing
+    remove_orphans: true
+
+- name: Check that TeamSpeak is healthy
+  ansible.builtin.include_tasks: health.yml
+
+- name: Fail when TeamSpeak is not healthy
+  ansible.builtin.fail:
+    msg: >-
+      TeamSpeak {{ teamspeak_version_effective }} in {{ teamspeak_dir }} is not
+      healthy within {{ teamspeak_health_timeout }} seconds
+      ({{ teamspeak_health_reason }}); see docker compose logs in
+      {{ teamspeak_dir }} (it shows secrets of the first start: keep it to
+      yourself).
+  when: not teamspeak_healthy
+
+- name: Hand out the privilege key
+  ansible.builtin.include_tasks: privilege_key.yml
+
+- name: Record the edition and the version
+  ansible.builtin.copy:
+    dest: "{{ item.path }}"
+    content: "{{ item.value }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - {path: "{{ teamspeak_edition_record }}", value: "{{ teamspeak_edition }}"}
+    - {path: "{{ teamspeak_version_record }}", value: "{{ teamspeak_version_effective }}"}
+  loop_control:
+    label: "{{ item.path }}"

@@ -1,0 +1,49 @@
+{#- Values go through q: to_json (a valid YAML string) with $ doubled, which
+    compose would otherwise interpolate. No secret is in this file: the
+    admin password, the API key and teamspeak_env reach the server through
+    the env file (root, 0600), which compose reads as raw KEY=VALUE lines,
+    without interpolation. -#}
+{%- macro q(value) -%}{{ (value | string | replace('$', '$$')) | to_json }}{%- endmacro -%}
+{#- (container port, host port, protocol, host address or '' for all) -#}
+{%- set ports = [
+  (9987, teamspeak_voice_port, 'udp', teamspeak_bind_ip),
+  (30033, teamspeak_filetransfer_port, 'tcp', teamspeak_bind_ip),
+  (teamspeak_e.ssh_port, teamspeak_query_ssh_port, 'tcp', teamspeak_query_bind_ip),
+  (teamspeak_e.query_port, teamspeak_query_host_port, 'tcp', '127.0.0.1'),
+] -%}
+# Managed by the noixdev.infra.teamspeak role; changes are overwritten.
+
+services:
+  {{ teamspeak_service }}:
+    image: {{ q(teamspeak_image_effective ~ ':' ~ teamspeak_version_effective) }}
+{% if teamspeak_e.platform | length > 0 %}
+    # The image is built for amd64 only; elsewhere it runs under the host's
+    # emulation (teamspeak_ts3_allow_emulation).
+    platform: {{ q(teamspeak_e.platform) }}
+{% endif %}
+    env_file:
+      - path: {{ q(teamspeak_env_file | basename) }}
+        format: raw
+    # Voice (UDP) and file transfer (TCP) at teamspeak_bind_ip, the SSH query
+    # at teamspeak_query_bind_ip, the plaintext query at 127.0.0.1 only.
+    ports:
+{% for target, published, protocol, host_ip in ports %}
+      - {{ {'target': target | int, 'published': published | string, 'protocol': protocol}
+           | combine({'host_ip': host_ip | string} if host_ip | string | length > 0 else {}) | to_json }}
+{% endfor %}
+    # A bind mount that compose must not create: a missing data directory (an
+    # unmounted volume) stops the container instead of starting it empty.
+    volumes:
+      - type: bind
+        source: {{ q(teamspeak_data_dir) }}
+        target: {{ q(teamspeak_e.container_path) }}
+        bind:
+          create_host_path: false
+    restart: unless-stopped
+
+# Created by the role before the first start: its gateway is in the query
+# allowlist.
+networks:
+  default:
+    name: {{ q(teamspeak_network) }}
+    external: true

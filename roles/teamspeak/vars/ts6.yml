@@ -11,6 +11,11 @@ teamspeak_e:
   ssh_port: 10022
   license_env: TSSERVER_LICENSE_ACCEPTED
   license_value: accept
+  password_env: TSSERVER_QUERY_ADMIN_PASSWORD
+  api_key_env: TSSERVER_QUERY_ADMIN_API_KEY
   platform: ""
+  # The HTTP query the role speaks, and the SSH query (off by default) for the
+  # owner's tools.
   env:
     TSSERVER_QUERY_HTTP_ENABLED: "1"
+    TSSERVER_QUERY_SSH_ENABLED: "1"

@@ -1,0 +1,73 @@
+---
+# Before a start of a server that does not run yet: the host ports it
+# publishes must be free, or compose would fail half way with its own error.
+# The usual case is the old server of a move, still running on the voice and
+# file transfer ports. Changes nothing.
+- name: Find the running container of the project
+  ansible.builtin.command:
+    argv:
+      - docker
+      - ps
+      - --quiet
+      - --filter
+      - label=com.docker.compose.project={{ teamspeak_project }}
+      - --filter
+      - label=com.docker.compose.service={{ teamspeak_service }}
+  register: teamspeak_running
+  changed_when: false
+  check_mode: false
+
+- name: Check the host ports
+  when: teamspeak_running.stdout | trim | length == 0
+  block:
+    # One protocol per call: the columns are then State, Recv-Q, Send-Q,
+    # Local Address:Port, Peer Address:Port.
+    - name: List the listening sockets of the host
+      ansible.builtin.command:
+        argv: [ss, --no-header, --listening, --numeric, "{{ item }}"]
+      loop: [--udp, --tcp]
+      register: teamspeak_listening
+      changed_when: false
+      check_mode: false
+
+    # A socket holds a port of the role when it listens on that port at the
+    # role's address, at every address, or anywhere when the role binds to
+    # every address.
+    - name: Fail when a port is in use
+      ansible.builtin.fail:
+        msg: >-
+          {% for port in teamspeak_ports_in_use %}port {{ port.port }}/{{ port.protocol }} ({{ port.name }}){{ ', ' if not loop.last }}{% endfor %}
+          {{ 'is' if teamspeak_ports_in_use | length == 1 else 'are' }} in use on this host, so TeamSpeak in
+          {{ teamspeak_dir }} cannot start: another server (the old one of a move?) or service listens there
+          (see ss -lnup / ss -lntp). Stop it, or set the variable to another port. The role starts nothing.
+      when: teamspeak_ports_in_use | length > 0
+      vars:
+        teamspeak_wildcards: ['0.0.0.0', '*', '[::]', '::']
+        teamspeak_sockets: >-
+          {%- set sockets = [] -%}
+          {%- for result in teamspeak_listening.results -%}
+          {%-   for line in result.stdout_lines -%}
+          {%-     set local = (line.split() + ['', '', '', ''])[3] -%}
+          {%-     set address = local.rsplit(':', 1)[0] | regex_replace('%.*$', '') -%}
+          {%-     set _ = sockets.append({'protocol': 'udp' if result.item == '--udp' else 'tcp',
+                                          'address': address, 'port': local.rsplit(':', 1)[-1]}) -%}
+          {%-   endfor -%}
+          {%- endfor -%}
+          {{ sockets }}
+        teamspeak_ports: >-
+          {{ [{'name': 'teamspeak_voice_port', 'port': teamspeak_voice_port, 'protocol': 'udp', 'ip': teamspeak_bind_ip},
+              {'name': 'teamspeak_filetransfer_port', 'port': teamspeak_filetransfer_port, 'protocol': 'tcp', 'ip': teamspeak_bind_ip},
+              {'name': 'teamspeak_query_ssh_port', 'port': teamspeak_query_ssh_port, 'protocol': 'tcp', 'ip': teamspeak_query_bind_ip},
+              {'name': 'teamspeak_query_raw_port' if teamspeak_edition == 'ts3' else 'teamspeak_query_http_port',
+               'port': teamspeak_query_host_port, 'protocol': 'tcp', 'ip': '127.0.0.1'}] }}
+        teamspeak_ports_in_use: >-
+          {%- set used = [] -%}
+          {%- for port in teamspeak_ports -%}
+          {%-   for socket in teamspeak_sockets
+                  if socket.protocol == port.protocol and socket.port == port.port | string
+                     and (port.ip | string == '' or socket.address in teamspeak_wildcards
+                          or socket.address | replace('[', '') | replace(']', '') == port.ip | string) -%}
+          {%-     if loop.first -%}{%- set _ = used.append(port) -%}{%- endif -%}
+          {%-   endfor -%}
+          {%- endfor -%}
+          {{ used }}

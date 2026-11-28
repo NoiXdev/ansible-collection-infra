@@ -53,7 +53,9 @@ teamspeak_query_allowlist: []
 # start; same character rules. Keep it in a vault.
 # teamspeak_query_api_key:
 
-# Extra environment of the container, written to the env file (mode 0600).
+# Extra environment of the container, written to the env file (mode 0600) as
+# it is ($, # and % included; no line breaks). The settings the role makes
+# itself (license, admin password, API key, query switches) win over it.
 teamspeak_env: {}
 
 # ts6: warn when the beta license's end date is closer than this many days.

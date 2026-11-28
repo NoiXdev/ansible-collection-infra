@@ -1,0 +1,96 @@
+---
+# The project directory, the data directory, the query helper, the env file
+# with the secrets, the project network, the query allowlist and the compose
+# file. Starts nothing; teamspeak_files_changed says whether a file the
+# running server reads changed (the env file or the allowlist).
+- name: Create the TeamSpeak directory
+  ansible.builtin.file:
+    path: "{{ teamspeak_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+# The server runs as uid 9987 in both images; TS6 does not take over a data
+# directory of another owner by itself.
+- name: Create the data directory
+  ansible.builtin.file:
+    path: "{{ teamspeak_data_dir }}"
+    state: directory
+    owner: "{{ teamspeak_uid }}"
+    group: "{{ teamspeak_uid }}"
+    mode: "0750"
+
+- name: Install the query helper
+  ansible.builtin.copy:
+    src: teamspeak_query.py
+    dest: "{{ teamspeak_helper }}"
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Write the env file
+  ansible.builtin.template:
+    src: teamspeak.env.j2
+    dest: "{{ teamspeak_env_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  register: teamspeak_env_written
+  no_log: true
+
+# With the docker CLI: the Docker modules need the Docker SDK for Python,
+# which a host with only Docker's packages lacks.
+- name: Read the project network
+  ansible.builtin.command:
+    argv: [docker, network, inspect, --format, "{{ '{{json .IPAM.Config}}' }}", "{{ teamspeak_network }}"]
+  register: teamspeak_network_inspect
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Create the project network
+  ansible.builtin.command:
+    argv: [docker, network, create, "{{ teamspeak_network }}"]
+  changed_when: true
+  when: teamspeak_network_inspect.rc != 0
+
+- name: Read the gateway of the project network
+  ansible.builtin.command:
+    argv: [docker, network, inspect, --format, "{{ '{{json .IPAM.Config}}' }}", "{{ teamspeak_network }}"]
+  register: teamspeak_network_config
+  changed_when: false
+  check_mode: false
+
+# Through a published port the server sees the network's gateway as the
+# source address, the role's own queries included.
+- name: Write the query allowlist
+  ansible.builtin.copy:
+    dest: "{{ teamspeak_allowlist_file }}"
+    content: |
+      {% for ip in teamspeak_allowlist %}
+      {{ ip }}
+      {% endfor %}
+    owner: "{{ teamspeak_uid }}"
+    group: "{{ teamspeak_uid }}"
+    mode: "0640"
+  vars:
+    teamspeak_allowlist: >-
+      {{ (['127.0.0.1', '::1']
+          + (teamspeak_network_config.stdout | from_json | default([], true) | selectattr('Gateway', 'defined')
+             | map(attribute='Gateway') | select | list)
+          + teamspeak_query_allowlist)
+         | unique }}
+  register: teamspeak_allowlist_written
+
+- name: Write the compose file
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ teamspeak_compose_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Note whether the server's files changed
+  ansible.builtin.set_fact:
+    teamspeak_files_changed: "{{ teamspeak_env_written is changed or teamspeak_allowlist_written is changed }}"

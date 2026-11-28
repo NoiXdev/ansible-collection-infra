@@ -1,0 +1,18 @@
+---
+# Reads the records of the installation in teamspeak_dir and sets
+# teamspeak_state: install (nothing installed yet) or reconfigure (installed,
+# its edition and version recorded). Changes nothing.
+- name: Read the records of the installation
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop:
+    - "{{ teamspeak_edition_record }}"
+    - "{{ teamspeak_version_record }}"
+  register: teamspeak_records
+  failed_when: false
+
+- name: Note the state of the installation
+  ansible.builtin.set_fact:
+    teamspeak_installed_edition: "{{ teamspeak_records.results[0].content | default('') | b64decode | trim }}"
+    teamspeak_installed_version: "{{ teamspeak_records.results[1].content | default('') | b64decode | trim }}"
+    teamspeak_state: "{{ 'reconfigure' if teamspeak_records.results[0].content is defined else 'install' }}"

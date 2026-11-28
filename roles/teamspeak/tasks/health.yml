@@ -1,0 +1,46 @@
+---
+# Waits up to teamspeak_health_timeout seconds until the server answers the
+# query through the helper with the role's credentials (TS3: login with the
+# admin password; TS6: serverinfo with the API key) and its virtual server is
+# online on the container's voice port. Sets teamspeak_healthy and
+# teamspeak_health_reason (no secret in it). Never fails by itself.
+- name: Note when the health check starts
+  ansible.builtin.set_fact:
+    teamspeak_health_start: "{{ now().timestamp() }}"
+
+# The secret goes in the environment, so the task is no_log; the note below
+# repeats the helper's answer, which holds none.
+- name: Wait until the server answers the query
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ teamspeak_helper }}"
+      - --edition
+      - "{{ teamspeak_edition }}"
+      - --port
+      - "{{ teamspeak_query_host_port }}"
+      - health
+  environment:
+    TEAMSPEAK_QUERY_SECRET: "{{ teamspeak_query_secret }}"
+  register: teamspeak_health
+  until: >-
+    teamspeak_health.rc == 0
+    or now().timestamp() - teamspeak_health_start | float >= teamspeak_health_timeout | int
+  retries: "{{ (teamspeak_health_timeout | int / 3) | round(0, 'ceil') | int + 1 }}"
+  delay: 3
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Note whether the server is healthy
+  ansible.builtin.set_fact:
+    teamspeak_health_info: "{{ teamspeak_health_answer }}"
+    teamspeak_healthy: "{{ teamspeak_health.rc == 0 and teamspeak_health_answer.voice_port | default(0) | int == 9987 }}"
+    teamspeak_health_reason: >-
+      {{ (teamspeak_health.stderr | default('') | trim) or 'the helper answered nothing' if teamspeak_health.rc != 0
+         else 'the virtual server listens on port ' ~ teamspeak_health_answer.voice_port | default('?') ~ ', not 9987'
+         if teamspeak_health_answer.voice_port | default(0) | int != 9987
+         else 'TeamSpeak ' ~ teamspeak_health_answer.version | default('?') ~ ' answers' }}
+  vars:
+    teamspeak_health_answer: "{{ teamspeak_health.stdout | default('{}', true) | from_json if teamspeak_health.rc == 0 else {} }}"

@@ -16,7 +16,7 @@ teamspeak_min_version:
   ts3: 3.13.0
   ts6: 6.0.0
 
-# No whitespace, quote or backslash: the value is a start parameter and an env
+# No whitespace, quote or backslash: the value is a server parameter and an env
 # file line.
 teamspeak_secret_pattern: '^[^\s''"\\]+\Z'
 # Plain IPv4 or IPv6 address, optionally with a prefix length. Deliberately
@@ -24,3 +24,30 @@ teamspeak_secret_pattern: '^[^\s''"\\]+\Z'
 # every IPv6 spelling.
 teamspeak_ip_pattern: >-
   ^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(/(3[0-2]|[12]?[0-9]))?$|^[0-9a-fA-F:]*:[0-9a-fA-F:.]*(/(12[0-8]|1[01][0-9]|[1-9]?[0-9]))?$
+
+# What the role keeps in teamspeak_dir besides compose.yaml: the env file with
+# the secrets (root, 0600), the query helper, the records of the
+# installation, and the privilege key of the first install (root, 0600) with
+# the record that it was handed out once.
+teamspeak_compose_file: "{{ teamspeak_dir }}/compose.yaml"
+teamspeak_env_file: "{{ teamspeak_dir }}/teamspeak.env"
+teamspeak_helper: "{{ teamspeak_dir }}/teamspeak_query.py"
+teamspeak_edition_record: "{{ teamspeak_dir }}/edition"
+teamspeak_version_record: "{{ teamspeak_dir }}/version"
+teamspeak_privilege_key_file: "{{ teamspeak_dir }}/admin-privilege-key.txt"
+teamspeak_privilege_key_record: "{{ teamspeak_dir }}/privilege-key-written"
+teamspeak_allowlist_file: "{{ teamspeak_data_dir }}/query_ip_allowlist.txt"
+
+# The compose service, and the network of the project: created by the role
+# before the first start (external to compose) so that its gateway, the source
+# address of everything that comes through a published port, is known for the
+# query allowlist.
+teamspeak_service: teamspeak
+teamspeak_network: "{{ teamspeak_project }}"
+# The uid and gid the server runs as in both images.
+teamspeak_uid: 9987
+# The plaintext query the role speaks, on 127.0.0.1 of the host.
+teamspeak_query_host_port: "{{ teamspeak_query_raw_port if teamspeak_edition == 'ts3' else teamspeak_query_http_port }}"
+# The secret the helper logs in with: the admin password (raw query) or the
+# API key (HTTP query).
+teamspeak_query_secret: "{{ teamspeak_query_admin_password if teamspeak_edition == 'ts3' else teamspeak_query_api_key }}"
