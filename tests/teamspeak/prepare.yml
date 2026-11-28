@@ -1,0 +1,16 @@
+---
+# Docker on the systemd test host, as on a server before the teamspeak role,
+# and what run.sh calls there.
+- name: Prepare
+  hosts: all
+  pre_tasks:
+    # The base role installs ca-certificates and curl on the servers; the test
+    # image has neither.
+    - name: Install the packages the tests call
+      ansible.builtin.apt:
+        name: [ca-certificates, curl]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+  roles:
+    - noixdev.infra.docker

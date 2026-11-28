@@ -1,0 +1,10 @@
+---
+# Test values: unique strings the suite never greps for in a run's output
+# (ansible-core masks every no_log value as $REDACTED$), except to assert that
+# they are absent.
+teamspeak_license_accepted: true
+teamspeak_query_admin_password: ts-test-pw-one-Qx7
+teamspeak_query_api_key: ts-test-key-one-Rm4
+# Every ts3 case runs on the test machine's emulation (an arm64 Mac); the
+# case that expects the refusal overrides it.
+teamspeak_ts3_allow_emulation: true

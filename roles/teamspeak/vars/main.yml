@@ -1,0 +1,26 @@
+---
+# The compose project name: compose's default for the directory.
+teamspeak_project: "{{ teamspeak_dir | basename }}"
+
+# The edition's facts (teamspeak_e, from vars/ts3.yml or vars/ts6.yml) and what
+# is derived from them and the owner's settings.
+teamspeak_version_effective: "{{ (teamspeak_version | string) if (teamspeak_version | string) != '' else teamspeak_e.default_version }}"
+teamspeak_image_effective: "{{ (teamspeak_image | string) if (teamspeak_image | string) != '' else teamspeak_e.image }}"
+
+# Version shapes: ts3 X.Y.Z (3.13.0 or newer), ts6 6.X.Y with an optional
+# -betaN or -betaN.M.
+teamspeak_version_patterns:
+  ts3: '^3\.\d+\.\d+\Z'
+  ts6: '^6\.\d+\.\d+(-beta\d+(\.\d+)?)?\Z'
+teamspeak_min_version:
+  ts3: 3.13.0
+  ts6: 6.0.0
+
+# No whitespace, quote or backslash: the value is a start parameter and an env
+# file line.
+teamspeak_secret_pattern: '^[^\s''"\\]+\Z'
+# Plain IPv4 or IPv6 address, optionally with a prefix length. Deliberately
+# simple (as in the fail2ban role): it catches typos, it does not validate
+# every IPv6 spelling.
+teamspeak_ip_pattern: >-
+  ^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(/(3[0-2]|[12]?[0-9]))?$|^[0-9a-fA-F:]*:[0-9a-fA-F:.]*(/(12[0-8]|1[01][0-9]|[1-9]?[0-9]))?$

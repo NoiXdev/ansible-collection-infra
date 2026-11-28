@@ -1,0 +1,16 @@
+---
+# TeamSpeak 6: HTTP query on 10080 (plaintext, published on 127.0.0.1 only),
+# admin password and API key as environment, amd64 and arm64.
+teamspeak_e:
+  image: docker.io/teamspeaksystems/teamspeak6-server
+  default_version: 6.0.0-beta14
+  container_path: /var/tsserver
+  db_file: tsserver.sqlitedb
+  query_kind: http
+  query_port: 10080
+  ssh_port: 10022
+  license_env: TSSERVER_LICENSE_ACCEPTED
+  license_value: accept
+  platform: ""
+  env:
+    TSSERVER_QUERY_HTTP_ENABLED: "1"

@@ -1,0 +1,17 @@
+---
+# TeamSpeak 3: raw query on 10011 (plaintext, published on 127.0.0.1 only),
+# the admin password is a start parameter, amd64 only.
+teamspeak_e:
+  image: docker.io/library/teamspeak
+  default_version: 3.13.9
+  container_path: /var/ts3server
+  db_file: ts3server.sqlitedb
+  query_kind: raw
+  query_port: 10011
+  ssh_port: 10022
+  license_env: TS3SERVER_LICENSE
+  license_value: accept
+  platform: linux/amd64
+  # Fixed environment of the container. The SSH query next to the raw one.
+  env:
+    TS3SERVER_QUERY_PROTOCOLS: raw,ssh

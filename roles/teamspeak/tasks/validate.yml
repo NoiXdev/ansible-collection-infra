@@ -1,0 +1,166 @@
+---
+# Every refusal that needs no state of the installation; nothing is changed
+# here. The secrets are checked without their value in any message.
+- name: Check that the license is accepted
+  ansible.builtin.assert:
+    that: teamspeak_license_accepted | bool
+    fail_msg: >-
+      teamspeak_license_accepted is not true: read TeamSpeak's license
+      agreement (https://www.teamspeak.com/en/privacy-and-terms/) and set it
+      to true to accept it. The role changes nothing.
+    quiet: true
+
+- name: Check teamspeak_version
+  ansible.builtin.assert:
+    that:
+      - teamspeak_version_effective is match(teamspeak_version_patterns[teamspeak_edition])
+      - teamspeak_edition == 'ts6' or teamspeak_version_effective is version(teamspeak_min_version[teamspeak_edition], '>=')
+    fail_msg: >-
+      teamspeak_version {{ teamspeak_version_effective }} is not one the role
+      runs with {{ teamspeak_edition }}: ts3 needs X.Y.Z of 3.13.0 or newer,
+      ts6 needs 6.X.Y or 6.X.Y-betaN (-betaN.M), and never latest. The role
+      changes nothing.
+    quiet: true
+
+- name: Check teamspeak_image
+  ansible.builtin.assert:
+    that: teamspeak_image_effective is match('^[A-Za-z0-9][A-Za-z0-9._:/-]*\Z') and ':' not in teamspeak_image_effective.rsplit('/', 1)[-1]
+    fail_msg: >-
+      teamspeak_image {{ teamspeak_image_effective }} must be an image name
+      without a tag or a digest (the tag is teamspeak_version). The role
+      changes nothing.
+    quiet: true
+
+- name: Check teamspeak_ts3_allow_emulation
+  ansible.builtin.assert:
+    that: teamspeak_edition != 'ts3' or ansible_facts['architecture'] == 'x86_64' or teamspeak_ts3_allow_emulation | bool
+    fail_msg: >-
+      TeamSpeak 3 is built for x86_64 only and this host is
+      {{ ansible_facts['architecture'] }}: it runs there only as linux/amd64
+      under the host's emulation. Set teamspeak_ts3_allow_emulation to true
+      once that emulation exists, or use ts6 (teamspeak_edition). The role
+      changes nothing.
+    quiet: true
+
+- name: Check that teamspeak_query_admin_password is set
+  ansible.builtin.assert:
+    that: teamspeak_query_admin_password | default('') | string is match(teamspeak_secret_pattern)
+    fail_msg: >-
+      teamspeak_query_admin_password is required and must hold no whitespace,
+      quote (' or ") or backslash: it is the serveradmin's password, set on
+      every start. Keep it in a vault. The role changes nothing.
+    quiet: true
+
+- name: Check that teamspeak_query_api_key is set
+  ansible.builtin.assert:
+    that: teamspeak_query_api_key | default('') | string is match(teamspeak_secret_pattern)
+    fail_msg: >-
+      teamspeak_query_api_key is required with ts6 and must hold no
+      whitespace, quote (' or ") or backslash: it is the serveradmin's HTTP
+      query API key, set on every start. Keep it in a vault. The role changes
+      nothing.
+    quiet: true
+  when: teamspeak_edition == 'ts6'
+
+- name: Check the directories
+  ansible.builtin.assert:
+    that:
+      - teamspeak_dir is string and teamspeak_dir is match('^/')
+      - teamspeak_dir | basename is match('^[a-z0-9][a-z0-9_-]*\Z')
+      - teamspeak_data_dir is string and teamspeak_data_dir is match('^/')
+    fail_msg: >-
+      teamspeak_dir must be an absolute path whose last part is a compose
+      project name (lower case letters, digits, - and _), and teamspeak_data_dir
+      an absolute path. The role changes nothing.
+    quiet: true
+
+- name: Check the ports
+  ansible.builtin.assert:
+    that:
+      - item.value | string is match('^[0-9]+\Z')
+      - item.value | int >= 1
+      - item.value | int <= 65535
+    fail_msg: "{{ item.key }} must be a port number from 1 to 65535. The role changes nothing."
+    quiet: true
+  loop:
+    - {key: teamspeak_voice_port, value: "{{ teamspeak_voice_port }}"}
+    - {key: teamspeak_filetransfer_port, value: "{{ teamspeak_filetransfer_port }}"}
+    - {key: teamspeak_query_ssh_port, value: "{{ teamspeak_query_ssh_port }}"}
+    - {key: teamspeak_query_raw_port, value: "{{ teamspeak_query_raw_port }}"}
+    - {key: teamspeak_query_http_port, value: "{{ teamspeak_query_http_port }}"}
+
+- name: Check the bind addresses
+  ansible.builtin.assert:
+    that: item.value | string == '' or (item.value | string is match(teamspeak_ip_pattern) and '/' not in item.value | string)
+    fail_msg: "{{ item.key }} must be empty or an IP address. The role changes nothing."
+    quiet: true
+  loop:
+    - {key: teamspeak_bind_ip, value: "{{ teamspeak_bind_ip }}"}
+    - {key: teamspeak_query_bind_ip, value: "{{ teamspeak_query_bind_ip }}"}
+
+- name: Check teamspeak_query_allowlist
+  ansible.builtin.assert:
+    that: item is string and item is match(teamspeak_ip_pattern)
+    fail_msg: "'{{ item }}' in teamspeak_query_allowlist is not an IP address or CIDR. The role changes nothing."
+    quiet: true
+  loop: "{{ teamspeak_query_allowlist }}"
+
+- name: Check teamspeak_env
+  ansible.builtin.assert:
+    that:
+      - teamspeak_env is mapping
+      - teamspeak_env.keys() | reject('match', '^[A-Za-z_][A-Za-z0-9_]*\Z') | list | length == 0
+    fail_msg: >-
+      teamspeak_env must be a mapping whose keys are environment variable
+      names. The role changes nothing.
+    quiet: true
+
+- name: Check the numbers
+  ansible.builtin.assert:
+    that:
+      - item.value | string is match('^[0-9]+\Z')
+      - item.value | int >= item.min
+    fail_msg: "{{ item.key }} must be a whole number of {{ item.min }} or more. The role changes nothing."
+    quiet: true
+  loop:
+    - {key: teamspeak_license_warn_days, value: "{{ teamspeak_license_warn_days }}", min: 0}
+    - {key: teamspeak_snapshots_keep, value: "{{ teamspeak_snapshots_keep }}", min: 1}
+    - {key: teamspeak_health_timeout, value: "{{ teamspeak_health_timeout }}", min: 1}
+
+- name: Check teamspeak_restore_snapshot
+  ansible.builtin.assert:
+    that: teamspeak_restore_snapshot | string == '' or teamspeak_restore_snapshot | string is match('^[A-Za-z0-9][A-Za-z0-9._-]*\Z')
+    fail_msg: >-
+      teamspeak_restore_snapshot must be the name of a directory below
+      {{ teamspeak_dir }}/snapshots, not a path. The role changes nothing.
+    quiet: true
+
+- name: Check that teamspeak_license_file exists
+  ansible.builtin.assert:
+    that: teamspeak_license_file | string == '' or (lookup('ansible.builtin.fileglob', teamspeak_license_file | string) | length > 0)
+    fail_msg: >-
+      teamspeak_license_file {{ teamspeak_license_file }} does not exist on
+      the controller. The role changes nothing.
+    quiet: true
+
+# A block volume that is not mounted leaves its mountpoint as an empty
+# directory on the root filesystem; an install there would put the data
+# beside the volume.
+- name: Check that the data directory is a mountpoint
+  ansible.builtin.command:
+    argv: [mountpoint, -q, "{{ teamspeak_data_dir }}"]
+  register: teamspeak_data_dir_mounted
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: teamspeak_data_dir_mountpoint | bool
+
+- name: Refuse a data directory that is not a mountpoint
+  ansible.builtin.fail:
+    msg: >-
+      teamspeak_data_dir_mountpoint is on, but {{ teamspeak_data_dir }} is not
+      a mountpoint: is the volume mounted? The role changes nothing. Mount the
+      volume at {{ teamspeak_data_dir }}, then run the role again.
+  when:
+    - teamspeak_data_dir_mountpoint | bool
+    - teamspeak_data_dir_mounted.rc != 0
