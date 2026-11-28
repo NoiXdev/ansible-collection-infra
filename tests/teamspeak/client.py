@@ -10,6 +10,7 @@ from the environment. Commands (exit 0 for yes, 1 for no or a failure):
     login-ok                   the secret logs in as serveradmin
     channelcreate NAME         makes a permanent channel, prints its cid
     channelexists NAME         a channel of that name exists
+    setport PORT               puts virtual server 1 on voice port PORT
     fileexists CID NAME        the channel's file list holds NAME (ts3); for
                                ts6, whose API key cannot list files over
                                HTTP, the channel CID exists and NAME is in
@@ -117,7 +118,7 @@ def main():
     parser.add_argument("--edition", choices=["ts3", "ts6"], required=True)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--data-dir", help="ts6 fileexists: the server's data directory on the host")
-    parser.add_argument("command", choices=["login-ok", "channelcreate", "channelexists", "fileexists"])
+    parser.add_argument("command", choices=["login-ok", "channelcreate", "channelexists", "fileexists", "setport"])
     parser.add_argument("args", nargs="*")
     args = parser.parse_args()
     secret = os.environ["TEAMSPEAK_QUERY_SECRET"]
@@ -131,6 +132,12 @@ def main():
             else:
                 answer = query.run("channelcreate", channel_name=args.args[0], channel_flag_permanent=1)
             print(answer[0]["cid"])
+            return 0
+        if args.command == "setport":
+            if args.edition == "ts3":
+                query.run(f"serveredit virtualserver_port={int(args.args[0])}")
+            else:
+                query.run("serveredit", virtualserver_port=int(args.args[0]))
             return 0
         if args.command == "channelexists":
             channels = query.run("channellist")

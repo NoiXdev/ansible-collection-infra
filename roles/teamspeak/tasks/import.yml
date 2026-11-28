@@ -5,7 +5,9 @@
 # the data directory (owned by the server, no access for others; not logs/,
 # the old names of the query lists renamed) with its allowlist kept for
 # files.yml, the files written, the server started (it upgrades the database
-# itself) and healthy with the role's credentials, then the records: the
+# itself), its virtual server 1 put on the container's voice port 9987 when
+# the old server used another one (restarted for it), healthy with the role's
+# credentials, then the records: the
 # edition, the version, that no privilege key is to be made (the old admins
 # keep their rights) and the import, naming the source. The marker goes last.
 # A failed import stops the server, deletes nothing and keeps the marker, so
@@ -84,7 +86,76 @@
     - name: Write the files
       ansible.builtin.include_tasks: files.yml
 
-    - name: Start the imported TeamSpeak and check it
+    - name: Start the imported TeamSpeak
+      community.docker.docker_compose_v2:
+        project_src: "{{ teamspeak_dir }}"
+        state: present
+        pull: missing
+        recreate: auto
+        remove_orphans: true
+
+    - name: Note when the wait for the query starts
+      ansible.builtin.set_fact:
+        teamspeak_import_port_start: "{{ now().timestamp() }}"
+
+    # The imported virtual server keeps the voice port of the old server,
+    # but the container publishes 9987 (on teamspeak_voice_port of the
+    # host). Exit 2: no virtual server 1, which waiting does not change.
+    - name: Put the imported virtual server on the container's voice port
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ teamspeak_helper }}"
+          - --edition
+          - "{{ teamspeak_edition }}"
+          - --port
+          - "{{ teamspeak_query_host_port }}"
+          - --voice-port
+          - "9987"
+          - setport
+      environment:
+        TEAMSPEAK_QUERY_SECRET: "{{ teamspeak_query_secret }}"
+      register: teamspeak_import_port
+      until: >-
+        teamspeak_import_port.rc in [0, 2]
+        or now().timestamp() - teamspeak_import_port_start | float >= teamspeak_health_timeout | int
+      retries: "{{ (teamspeak_health_timeout | int / 3) | round(0, 'ceil') | int + 1 }}"
+      delay: 3
+      changed_when: teamspeak_import_port.rc == 0 and (teamspeak_import_port.stdout | from_json).changed
+      failed_when: false
+      no_log: true
+
+    # The helper's answer holds no secret.
+    - name: Fail when the imported virtual server cannot be put on its port
+      ansible.builtin.fail:
+        msg: >-
+          {{ (teamspeak_import_port.stderr | default('') | trim) ~ '.'
+             if teamspeak_import_port.rc == 2
+             else 'TeamSpeak ' ~ teamspeak_version_effective ~ ' did not answer the query within '
+                  ~ teamspeak_health_timeout ~ ' seconds (' ~ (teamspeak_import_port.stderr | default('') | trim
+                  or 'the helper answered nothing') ~ '). Is the data damaged, or from a newer TeamSpeak than '
+                  ~ teamspeak_version_effective ~ ' (the server upgrades the database, it cannot go back)?'
+                  ~ ' See docker compose logs in ' ~ teamspeak_dir ~ '.' }}
+      when: teamspeak_import_port.rc != 0
+
+    # The container was just made with the files as they are; start.yml
+    # restarts it only for the new voice port, then checks the health.
+    - name: Note whether TeamSpeak needs a restart for the voice port
+      ansible.builtin.set_fact:
+        teamspeak_import_port_was: "{{ (teamspeak_import_port.stdout | from_json).port }}"
+        teamspeak_files_changed: "{{ (teamspeak_import_port.stdout | from_json).port | int != 9987 }}"
+
+    - name: Report the voice port of the imported virtual server
+      ansible.builtin.debug:
+        msg: >-
+          The imported virtual server listened on port
+          {{ teamspeak_import_port_was }}; the role set it to 9987, the
+          voice port in the container (published on port
+          {{ teamspeak_voice_port }} of the host), and restarts TeamSpeak for
+          it.
+      when: teamspeak_import_port_was | int != 9987
+
+    - name: Check the imported TeamSpeak
       ansible.builtin.include_tasks: start.yml
 
     - name: Record the edition and the version
@@ -136,10 +207,7 @@
         msg: >-
           The import of {{ teamspeak_import_source }} into TeamSpeak
           {{ teamspeak_version_effective }} in {{ teamspeak_dir }} failed
-          ({{ teamspeak_import_failure }}). Is the data damaged, or from a
-          newer TeamSpeak than {{ teamspeak_version_effective }} (the server
-          upgrades the database, it cannot go back)? See docker compose logs
-          in {{ teamspeak_dir }}. {{ teamspeak_import_hint }}
+          ({{ teamspeak_import_failure }}). {{ teamspeak_import_hint }}
 
 # Outside the block: once the import is recorded, nothing rolls it back.
 - name: Remove the marker of the import in progress

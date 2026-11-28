@@ -525,14 +525,15 @@ test_import() {
     fi
 
     # Installation A with a channel and a file in it (placed in the
-    # channel's directory, which the server lists), stopped, and its data
-    # copied without logs/ as a native install leaves it: another owner
-    # (uid 1000), files 0600 (Review Focus 4), the old names of the query
-    # lists.
+    # channel's directory, which the server lists) and its virtual server on
+    # voice port 9988, stopped, and its data copied without logs/ as a native
+    # install leaves it: another owner (uid 1000), files 0600 (Review Focus
+    # 4), the old names of the query lists.
     once "$ed-im-a" -e teamspeak_edition=$ed -e teamspeak_dir=$a
     cid="$(client "$ed" "$(secret_of "$ed")" channelcreate imported-chan)" || fail "$ed: channelcreate imported-chan failed"
     hx sh -c 'mkdir -p "$1/data/files/virtualserver_1/channel_$2" && echo hello >"$1/data/files/virtualserver_1/channel_$2/hello.txt"' \
       sh "$a" "$cid"
+    client "$ed" "$(secret_of "$ed")" setport 9988 || fail "$ed: A's virtual server was not put on port 9988"
     down "$a"
     hx sh -c 'set -e
       cp -a "$1/data" "$2"
@@ -550,6 +551,8 @@ test_import() {
       -e "$(creds "$ed" "$new")" -e '{"teamspeak_query_allowlist": ["192.0.2.10"]}'
     grep -qF "teamspeak_import_dir is ignored" "$out/$ed-im-b-again.log" \
       || { cat "$out/$ed-im-b-again.log" >&2; fail "$ed: the second run does not say that the import is done"; }
+    grep -qF "The imported virtual server listened on port 9988; the role set it to 9987" "$out/$ed-im-b.log" \
+      || { cat "$out/$ed-im-b.log" >&2; fail "$ed: the import does not report the voice port it set"; }
     client "$ed" "$new" login-ok || fail "$ed: the imported server does not log in with the role's secret"
     client "$ed" "$new" channelexists imported-chan || fail "$ed: the channel imported-chan was not imported"
     client "$ed" "$new" --data-dir "$b/data" fileexists "$cid" hello.txt || fail "$ed: the file hello.txt was not imported"
@@ -568,6 +571,7 @@ test_import() {
     hx grep -qxF 203.0.113.9 "$b/data/query_ip_denylist.txt" || fail "$ed: the blacklist was not imported as the denylist"
     hx test ! -e "$b/data/query_ip_whitelist.txt" -a ! -e "$b/data/query_ip_blacklist.txt" || fail "$ed: an old name was copied"
     echo "   $ed: channel, file, allowlist (old name) and denylist imported, owned by 9987, no privilege key"
+    echo "   $ed: the virtual server of port 9988 is put on 9987 and healthy"
 
     # With the record, teamspeak_import_dir is ignored (an empty directory
     # would be refused otherwise).
@@ -608,6 +612,8 @@ test_import() {
     hx sh -c 'rm -f "$1-wal" "$1-shm"; head -c 4096 /dev/urandom >"$1"' sh "/srv/ts-corrupt/$db"
     fails "$ed-im-corrupt" "The import of /srv/ts-corrupt" -e teamspeak_edition=$ed -e teamspeak_import_dir=/srv/ts-corrupt \
       -e teamspeak_health_timeout=30
+    fatal_msg "$out/$ed-im-corrupt.log" | grep -qF "did not answer the query within 30 seconds" \
+      || fail "$ed: the failed import does not say that the server did not answer"
     hx grep -qF /srv/ts-corrupt "$dir/import-in-progress" || fail "$ed: the marker of the failed import does not name its source"
     [ "$(hx docker inspect -f '{{.State.Running}}' teamspeak-teamspeak-1)" = false ] || fail "$ed: the failed import left the server running"
     hx test -s "$dir/data/$db" || fail "$ed: the failed import deleted the database"

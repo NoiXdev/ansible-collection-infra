@@ -14,6 +14,11 @@ the command line. Commands:
               exit 0; or a one-line reason without the secret, exit 1
     tokenadd  prints a new privilege key of the Server Admin group (the caller
               keeps it out of its output)
+    setport   (with --voice-port N) puts virtual server 1 on port N when it
+              listens on another one (an imported server); prints one JSON
+              line {"port": <the port it had>, "changed": bool}, exit 0. Exit 2
+              when the server has no virtual server 1 (the role runs only
+              that one), exit 1 for any other failure (no answer yet)
 """
 
 import argparse
@@ -45,8 +50,20 @@ _ESCAPES = [
 _UNESCAPES = {code[1]: char for char, code in _ESCAPES}
 
 
+# The error id both editions answer for a virtual server that does not exist.
+INVALID_SERVER_ID = "1024"
+
+
 class QueryError(Exception):
-    """A failure whose message holds no secret."""
+    """A failure whose message holds no secret; code is the server's error id."""
+
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = None if code is None else str(code)
+
+
+class NoServerOne(Exception):
+    """The server has no virtual server 1."""
 
 
 def escape(value):
@@ -120,7 +137,8 @@ class RawQuery:
             if line.startswith("error "):
                 status = parse_records(line[len("error "):])[0]
                 if status.get("id") != "0":
-                    raise QueryError(f"{name} failed: {status.get('msg', '?')} (error id {status.get('id', '?')})")
+                    raise QueryError(f"{name} failed: {status.get('msg', '?')} (error id {status.get('id', '?')})",
+                                     status.get("id"))
                 return data
             if line:
                 data.append(line)
@@ -184,7 +202,8 @@ def ts6_get(port, secret, path, params=None):
         raise QueryError(f"{path} answered no JSON") from None
     status = payload.get("status", {}) if isinstance(payload, dict) else {}
     if status.get("code", 0) != 0:
-        raise QueryError(f"{path} failed: {status.get('message', '?')} (error id {status.get('code')})")
+        raise QueryError(f"{path} failed: {status.get('message', '?')} (error id {status.get('code')})",
+                         status.get("code"))
     body = payload.get("body", []) if isinstance(payload, dict) else []
     return body if isinstance(body, list) else [body]
 
@@ -204,6 +223,40 @@ def ts6_tokenadd(port, secret):
     return body[0]["token"]
 
 
+def ts3_setport(port, secret, voice_port):
+    query = RawQuery(port)
+    try:
+        query.command(f"login serveradmin {escape(secret)}", "login serveradmin")
+        try:
+            query.command("use sid=1", "use sid=1")
+        except QueryError as exc:
+            if exc.code == INVALID_SERVER_ID:
+                raise NoServerOne(str(exc)) from None
+            raise
+        info = parse_records(" ".join(query.command("serverinfo", "serverinfo")))[0]
+        current = int(info.get("virtualserver_port", 0))
+        if current != voice_port:
+            query.command(f"serveredit virtualserver_port={voice_port}", "serveredit")
+    finally:
+        query.close()
+    return current
+
+
+def ts6_setport(port, secret, voice_port):
+    try:
+        body = ts6_get(port, secret, "serverinfo")
+    except QueryError as exc:
+        if exc.code == INVALID_SERVER_ID:
+            raise NoServerOne(str(exc)) from None
+        raise
+    if not body:
+        raise QueryError("serverinfo answered without a server")
+    current = int(body[0].get("virtualserver_port", 0))
+    if current != voice_port:
+        ts6_get(port, secret, "serveredit", {"virtualserver_port": voice_port})
+    return current
+
+
 def admin_group(groups):
     """The sgid of the regular (type 1) group named Server Admin."""
     for group in groups:
@@ -216,8 +269,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--edition", choices=["ts3", "ts6"], required=True)
     parser.add_argument("--port", type=int, required=True)
-    parser.add_argument("command", choices=["health", "tokenadd"])
+    parser.add_argument("--voice-port", type=int, help="setport: the port virtual server 1 must listen on")
+    parser.add_argument("command", choices=["health", "tokenadd", "setport"])
     args = parser.parse_args()
+    if args.command == "setport" and not args.voice_port:
+        parser.error("setport needs --voice-port")
     secret = os.environ.get("TEAMSPEAK_QUERY_SECRET", "")
     if not secret:
         print("TEAMSPEAK_QUERY_SECRET is not set", file=sys.stderr)
@@ -233,8 +289,15 @@ def main():
                 "version": str(info.get("virtualserver_version", "")).split(" ")[0],
                 "voice_port": int(info.get("virtualserver_port", 0)),
             }))
+        elif args.command == "setport":
+            current = (ts3_setport if args.edition == "ts3" else ts6_setport)(args.port, secret, args.voice_port)
+            print(json.dumps({"port": current, "changed": current != args.voice_port}))
         else:
             print((ts3_tokenadd if args.edition == "ts3" else ts6_tokenadd)(args.port, secret))
+    except NoServerOne as exc:
+        print(f"the server has no virtual server with id 1 ({exc}); the role runs only virtual server 1",
+              file=sys.stderr)
+        return 2
     except QueryError as exc:
         print(str(exc), file=sys.stderr)
         return 1
