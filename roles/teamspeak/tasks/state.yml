@@ -35,7 +35,8 @@
   loop: [ts3, ts6]
   register: teamspeak_db_stats
 
-# It holds no secret. The role's own starts with the role's header.
+# It holds no secret. The role's own starts with the role's header and
+# mounts teamspeak_data_dir.
 - name: Read the compose file
   ansible.builtin.slurp:
     src: "{{ teamspeak_compose_file }}"
@@ -48,6 +49,12 @@
   ansible.builtin.slurp:
     src: "{{ teamspeak_update_marker }}"
   register: teamspeak_update_marker_read
+  failed_when: false
+
+- name: Read the record of the last restored snapshot
+  ansible.builtin.slurp:
+    src: "{{ teamspeak_restored_record }}"
+  register: teamspeak_restored_read
   failed_when: false
 
 # Whether it exists, which a read that failed (a directory) does not tell.
@@ -96,8 +103,8 @@
   when: teamspeak_db_present[teamspeak_other_edition] | bool
 
 # An install would start that server as a new one and hand out another admin
-# key. The role's own install that did not finish (its compose file, no
-# version record yet) is run again.
+# key. The role's own install that did not finish (its compose file, which
+# mounts this data directory, and no version record yet) is run again.
 - name: Refuse a data directory with a server the role has no record of
   ansible.builtin.fail:
     msg: >-
@@ -117,9 +124,12 @@
     - teamspeak_import_dir | string | length == 0
     - not teamspeak_role_install_unfinished | bool
   vars:
+    teamspeak_compose_text: "{{ teamspeak_compose_read.content | default('') | b64decode }}"
+    # As compose.yaml.j2 renders the bind source.
     teamspeak_role_install_unfinished: >-
       {{ teamspeak_records.results[1].content is not defined
-         and '# Managed by the noixdev.infra.teamspeak role' in (teamspeak_compose_read.content | default('') | b64decode) }}
+         and '# Managed by the noixdev.infra.teamspeak role' in teamspeak_compose_text
+         and ('source: ' ~ (teamspeak_data_dir | string | replace('$', '$$') | to_json)) in teamspeak_compose_text }}
 
 # A marker that is not YAML, or lacks a field, is refused below.
 - name: Parse the marker of an update in progress
@@ -277,19 +287,21 @@
       when: teamspeak_restore_version is not match(teamspeak_version_patterns[teamspeak_edition])
 
     # The variable left set after its run: every run would put the data of
-    # the snapshot back and lose what changed since.
-    - name: Refuse to restore a snapshot of the version that runs
+    # the snapshot back. Only a restore that ended healthy is recorded, so a
+    # failed one is run again with the same variable.
+    - name: Refuse to restore the snapshot restored last
       ansible.builtin.fail:
         msg: >-
-          teamspeak_restore_snapshot is {{ teamspeak_restore_snapshot }}, a
-          snapshot of {{ teamspeak_restore_version }}, and TeamSpeak
-          {{ teamspeak_installed_version }} is installed in {{ teamspeak_dir }}
-          already: it was restored, and another restore would lose what
-          changed since. Remove teamspeak_restore_snapshot (it is for one
-          run). The role changes nothing.
+          teamspeak_restore_snapshot is {{ teamspeak_restore_snapshot }}, which
+          was restored already ({{ teamspeak_restored_record }} records it):
+          remove teamspeak_restore_snapshot, it is for one run. To put that
+          snapshot back once more (what changed since is lost, apart from the
+          snapshot the restore takes first), remove
+          {{ teamspeak_restored_record }} and run the role again with the
+          variable. The role changes nothing.
       when:
         - teamspeak_restore_snapshot | string | length > 0
-        - teamspeak_restore_version == teamspeak_installed_version
+        - (teamspeak_restored_read.content | default('') | b64decode | trim) == teamspeak_restore_snapshot | string
 
 - name: Check the installed version
   when:

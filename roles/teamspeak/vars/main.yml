@@ -64,10 +64,17 @@ teamspeak_other_edition: "{{ 'ts6' if teamspeak_edition == 'ts3' else 'ts3' }}"
 # written before the server is stopped and removed once the update is
 # healthy or rolled back: only a run that stopped leaves it.
 teamspeak_update_marker: "{{ teamspeak_dir }}/update-in-progress"
+# The snapshot teamspeak_restore_snapshot last restored (written once the
+# restored server is healthy, removed by the next update): a run with the
+# variable still set refuses instead of restoring it again.
+teamspeak_restored_record: "{{ teamspeak_dir }}/restored-snapshot"
 # Snapshots taken before updates (root, 0700: the data holds the server's
 # keys): <UTC time>-<from>-to-<to>/ with data/ (cp -a), compose.yaml and
-# version. One being made is <name>.partial; the data a restore replaced
-# waits in <name>.replaced until the restored server is healthy.
+# version. One being made is <name>.partial. The data a restore replaced is
+# set aside in <name>.replaced: removed once the restored server is healthy
+# where a copy of it exists (the rollback of a failed update; a restore of
+# teamspeak_restore_snapshot, which takes a snapshot of the data first), kept
+# otherwise.
 teamspeak_snapshot_dir: "{{ teamspeak_dir }}/snapshots"
 teamspeak_snapshot_version_pattern: '[0-9]+[.][0-9]+[.][0-9]+(-beta[0-9]+([.][0-9]+)?)?'
 teamspeak_snapshot_pattern: >-

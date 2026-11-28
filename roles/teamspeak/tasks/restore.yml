@@ -1,14 +1,18 @@
 ---
 # Puts the snapshot teamspeak_restore_path (snapshot.yml) back, with nothing
-# else than that variable and teamspeak_restore_version (its version) from its
-# includer: the server stopped; the snapshot's compose file put back; the
+# else than that fact, teamspeak_restore_version (its version) and
+# teamspeak_restore_drop_aside (whether the data it replaces is kept
+# elsewhere) from its includer: the server stopped; the snapshot's compose file put back; the
 # snapshot's data copied into teamspeak_data_dir/.teamspeak-restore, the
 # entries of the data directory moved aside to <snapshot>.replaced (the
 # database first) and the copy's moved in (the database last), so the data
 # directory itself stays (it may be a mountpoint) and holds a database only
 # when it is complete; the version record set to the snapshot's; then the
 # server started and checked with health.yml. The data set aside is removed
-# once the server is healthy. Never fails by itself: teamspeak_healthy says
+# once the server is healthy and only with teamspeak_restore_drop_aside (the
+# rollback of a failed update, whose data is the failed attempt's; a restore
+# that took a snapshot of it first); otherwise teamspeak_restore_aside names
+# where it is. Never fails by itself: teamspeak_healthy says
 # whether TeamSpeak is healthy again, teamspeak_restore_error what failed
 # (empty when nothing did).
 - name: Restore the snapshot
@@ -105,7 +109,9 @@
       ansible.builtin.file:
         path: "{{ teamspeak_restore_aside }}"
         state: absent
-      when: teamspeak_healthy
+      when:
+        - teamspeak_healthy
+        - teamspeak_restore_drop_aside | bool
 
   rescue:
     - name: Note the failed restore

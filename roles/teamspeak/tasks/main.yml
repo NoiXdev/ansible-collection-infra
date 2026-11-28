@@ -40,38 +40,5 @@
 # teamspeak_restore_interrupted the one of the update that stopped; nothing
 # else in this run.
 - name: Restore a snapshot
+  ansible.builtin.include_tasks: restore_requested.yml
   when: teamspeak_state == 'restore'
-  block:
-    - name: Put the snapshot back
-      ansible.builtin.include_tasks: restore.yml
-
-    # Only once the restore worked: a failed one is run again with the same
-    # variable.
-    - name: Remove the marker of the interrupted update
-      ansible.builtin.file:
-        path: "{{ teamspeak_update_marker }}"
-        state: absent
-      when:
-        - teamspeak_restore_interrupted | bool
-        - teamspeak_healthy | bool
-
-    - name: Fail when the restore failed
-      ansible.builtin.fail:
-        msg: >-
-          Restoring the snapshot {{ teamspeak_restore_path }} in
-          {{ teamspeak_dir }} failed ({{ teamspeak_restore_error }}), so
-          TeamSpeak may be down. The data it replaced is in
-          {{ teamspeak_restore_aside | default(teamspeak_restore_path ~ '.replaced') }}.
-          Once the cause is fixed, run the role again with the same variable
-          ({{ 'teamspeak_restore_interrupted' if teamspeak_restore_interrupted | bool
-              else 'teamspeak_restore_snapshot' }}).
-      when: not teamspeak_healthy | bool
-
-    - name: Report the restore
-      ansible.builtin.debug:
-        msg: >-
-          The snapshot {{ teamspeak_restore_path }} is restored: TeamSpeak
-          {{ teamspeak_restore_version }} runs again with its data. Remove
-          {{ 'teamspeak_restore_interrupted' if teamspeak_restore_interrupted | bool else 'teamspeak_restore_snapshot' }}
-          and pin teamspeak_version {{ teamspeak_restore_version }}, or the
-          next run updates again.

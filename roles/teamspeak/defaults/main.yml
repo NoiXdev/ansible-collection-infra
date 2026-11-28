@@ -66,8 +66,9 @@ teamspeak_license_warn_days: 21
 teamspeak_import_dir: ""
 # Snapshots taken before updates; the newest N are kept.
 teamspeak_snapshots_keep: 3
-# A snapshot (directory name below teamspeak_dir/snapshots) to restore in this
-# run; empty restores nothing.
+# A snapshot (directory name below teamspeak_dir/snapshots) to restore, for
+# one run; empty restores nothing. The data it replaces is taken as a snapshot
+# first, and a run with the variable still set refuses.
 teamspeak_restore_snapshot: ""
 # Set for one run to restore the snapshot of an update that stopped after it
 # (the role refuses every run until then, or until its marker is removed).

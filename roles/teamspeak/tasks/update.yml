@@ -11,6 +11,14 @@
 # back to the snapshot and the run fails; the marker stays only when the
 # rollback failed too, so that the next run refuses and offers
 # teamspeak_restore_interrupted.
+# Facts live for the whole play: a run of the role before this one (another
+# teamspeak_dir on the host) must not leave its snapshot here.
+- name: Note that no snapshot is taken yet
+  ansible.builtin.set_fact:
+    teamspeak_snapshot: ""
+    teamspeak_snapshot_next: ""
+    teamspeak_restore_aside: ""
+
 - name: Update TeamSpeak
   vars:
     teamspeak_new_image: "{{ teamspeak_image_effective }}:{{ teamspeak_version_effective }}"
@@ -82,13 +90,13 @@
         teamspeak_update_error: "{{ teamspeak_failure | trim }}"
 
     - name: Recover from a failure before the snapshot was complete
-      when: teamspeak_snapshot is not defined
+      when: teamspeak_snapshot | length == 0
       block:
         - name: Remove the partial snapshot
           ansible.builtin.file:
             path: "{{ teamspeak_snapshot_next }}.partial"
             state: absent
-          when: teamspeak_snapshot_next is defined
+          when: teamspeak_snapshot_next | length > 0
 
         # The compose file is still the one the installed version ran with.
         - name: Start the installed TeamSpeak again
@@ -128,6 +136,7 @@
       ansible.builtin.set_fact:
         teamspeak_restore_path: "{{ teamspeak_snapshot }}"
         teamspeak_restore_version: "{{ teamspeak_installed_version }}"
+        teamspeak_restore_drop_aside: true
 
     - name: Roll back to the snapshot
       ansible.builtin.include_tasks: restore.yml
@@ -160,13 +169,19 @@
           {{ teamspeak_update_marker }} stays: once the cause is fixed, set
           teamspeak_restore_interrupted: true for one run to restore the
           snapshot {{ teamspeak_snapshot }} again. The data the rollback
-          replaced is in {{ teamspeak_restore_aside | default(teamspeak_snapshot ~ '.replaced') }}.
+          replaced is in {{ teamspeak_restore_aside or (teamspeak_snapshot ~ '.replaced') }}.
 
 # Only after a successful update (the rescue always fails), and outside the
 # block, so that nothing after the health check can roll it back.
 - name: Remove the marker of the update in progress
   ansible.builtin.file:
     path: "{{ teamspeak_update_marker }}"
+    state: absent
+
+# A later restore of the snapshot restored last is a new one.
+- name: Forget the snapshot restored last
+  ansible.builtin.file:
+    path: "{{ teamspeak_restored_record }}"
     state: absent
 
 # The names start with the time, so they sort by age.

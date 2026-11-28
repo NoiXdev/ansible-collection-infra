@@ -1,0 +1,128 @@
+---
+# The restore the owner asked for, and nothing else in this run:
+# teamspeak_restore_snapshot, or teamspeak_restore_interrupted for the
+# snapshot of an update that stopped after it (state.yml checked the
+# snapshot and set teamspeak_restore_path and teamspeak_restore_version).
+# For teamspeak_restore_snapshot the data that runs is taken as a snapshot of
+# its own first (<time>-<installed>-to-<restored>, pruned like the others by
+# later updates), so the restore loses nothing; the snapshot restored is
+# recorded once the server is healthy, and a run with the variable still set
+# refuses (state.yml). For teamspeak_restore_interrupted the data it replaces
+# (what the interrupted update left) is kept in <snapshot>.replaced, and the
+# marker of the update is removed once the server is healthy.
+
+# Facts live for the whole play: a run of the role before this one (another
+# teamspeak_dir on the host) must not leave its snapshot here.
+- name: Note that no snapshot is taken yet
+  ansible.builtin.set_fact:
+    teamspeak_snapshot: ""
+    teamspeak_snapshot_next: ""
+    teamspeak_restore_aside: ""
+
+# Not when the data has no database (a restore that stopped half way: the
+# data of its first attempt is set aside, and its snapshot taken) or the
+# version record is not a version (the snapshot would get no name of the
+# pattern); the data replaced is then kept aside.
+- name: Take a snapshot of the data that runs
+  when:
+    - not teamspeak_restore_interrupted | bool
+    - teamspeak_db_present[teamspeak_edition] | bool
+    - teamspeak_installed_version is match(teamspeak_version_patterns[teamspeak_edition])
+  block:
+    - name: Name the snapshot of the data that runs
+      ansible.builtin.set_fact:
+        teamspeak_snapshot_next: >-
+          {{ teamspeak_snapshot_dir }}/{{ now(utc=true, fmt='%Y%m%dT%H%M%SZ') }}-{{ teamspeak_installed_version }}-to-{{ teamspeak_restore_version }}
+
+    - name: Stop TeamSpeak for the snapshot
+      ansible.builtin.command:
+        argv: [docker, compose, stop]
+        chdir: "{{ teamspeak_dir }}"
+      changed_when: true
+
+    - name: Take the snapshot of the data that runs
+      ansible.builtin.include_tasks: snapshot.yml
+  rescue:
+    - name: Note what failed
+      ansible.builtin.set_fact:
+        teamspeak_restore_error: "{{ teamspeak_failure | trim }}"
+
+    - name: Remove the partial snapshot
+      ansible.builtin.file:
+        path: "{{ teamspeak_snapshot_next }}.partial"
+        state: absent
+      when: teamspeak_snapshot_next | length > 0
+
+    # The compose file and the data are as before; the failure below says
+    # whether the start worked.
+    - name: Start TeamSpeak again
+      ansible.builtin.command:
+        argv: [docker, compose, up, --detach]
+        chdir: "{{ teamspeak_dir }}"
+      register: teamspeak_restart
+      changed_when: true
+      failed_when: false
+
+    - name: Fail when the snapshot before the restore failed
+      ansible.builtin.fail:
+        msg: >-
+          Taking a snapshot of the data of TeamSpeak
+          {{ teamspeak_installed_version }} before the restore of
+          {{ teamspeak_restore_path }} failed ({{ teamspeak_restore_error }}),
+          so nothing was restored.
+          {{ 'TeamSpeak was started again.' if teamspeak_restart.rc == 0
+             else 'Starting TeamSpeak again failed too; start it with docker compose up -d in ' ~ teamspeak_dir ~ '.' }}
+          Check that {{ teamspeak_snapshot_dir }} is writable and has space,
+          then run the role again with the variable.
+
+- name: Note whether the replaced data has a copy
+  ansible.builtin.set_fact:
+    teamspeak_restore_drop_aside: "{{ teamspeak_snapshot | length > 0 }}"
+
+- name: Put the snapshot back
+  ansible.builtin.include_tasks: restore.yml
+
+# Only once the restore worked: a failed one is run again with the same
+# variable.
+- name: Remove the marker of the interrupted update
+  ansible.builtin.file:
+    path: "{{ teamspeak_update_marker }}"
+    state: absent
+  when:
+    - teamspeak_restore_interrupted | bool
+    - teamspeak_healthy | bool
+
+- name: Record the snapshot restored
+  ansible.builtin.copy:
+    dest: "{{ teamspeak_restored_record }}"
+    content: "{{ teamspeak_restore_snapshot }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+  when:
+    - not teamspeak_restore_interrupted | bool
+    - teamspeak_healthy | bool
+
+- name: Fail when the restore failed
+  ansible.builtin.fail:
+    msg: >-
+      Restoring the snapshot {{ teamspeak_restore_path }} in
+      {{ teamspeak_dir }} failed ({{ teamspeak_restore_error }}), so TeamSpeak
+      may be down. The data it replaced is in
+      {{ teamspeak_restore_aside or (teamspeak_restore_path ~ '.replaced') }}{{ (' and in the snapshot '
+      ~ teamspeak_snapshot) if teamspeak_snapshot | length > 0 else '' }}. Once the cause is fixed, run the
+      role again with the same variable
+      ({{ 'teamspeak_restore_interrupted' if teamspeak_restore_interrupted | bool else 'teamspeak_restore_snapshot' }}).
+  when: not teamspeak_healthy | bool
+
+- name: Report the restore
+  ansible.builtin.debug:
+    msg: >-
+      The snapshot {{ teamspeak_restore_path }} is restored: TeamSpeak
+      {{ teamspeak_restore_version }} runs again with its data.
+      {{ ('The data it replaced is in the snapshot ' ~ teamspeak_snapshot ~ '.') if teamspeak_snapshot | length > 0
+         else ('The data it replaced is in ' ~ teamspeak_restore_aside ~ '; remove it once it is not needed.') }}
+      Remove
+      {{ 'teamspeak_restore_interrupted' if teamspeak_restore_interrupted | bool else 'teamspeak_restore_snapshot' }}
+      and pin teamspeak_version {{ teamspeak_restore_version }}, or the next
+      run updates again.
