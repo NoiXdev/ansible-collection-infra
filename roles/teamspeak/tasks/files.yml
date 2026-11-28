@@ -76,6 +76,14 @@
   changed_when: false
   check_mode: false
 
+# The entries of an imported server's allowlist (import.yml), kept beside the
+# role's on every run.
+- name: Read the query allowlist of the imported server
+  ansible.builtin.slurp:
+    src: "{{ teamspeak_import_allowlist_record }}"
+  register: teamspeak_import_allowlist_read
+  failed_when: false
+
 # Through a published port the server sees the network's gateway as the
 # source address, the role's own queries included.
 - name: Write the query allowlist
@@ -93,6 +101,8 @@
       {{ (['127.0.0.1', '::1']
           + (teamspeak_network_config.stdout | from_json | default([], true) | selectattr('Gateway', 'defined')
              | map(attribute='Gateway') | select | list)
+          + ((teamspeak_import_allowlist_read.content | default('') | b64decode).splitlines()
+             | map('trim') | select | reject('match', '#') | list)
           + teamspeak_query_allowlist)
          | unique }}
   register: teamspeak_allowlist_written

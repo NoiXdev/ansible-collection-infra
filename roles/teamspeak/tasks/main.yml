@@ -28,6 +28,11 @@
   ansible.builtin.include_tasks: install.yml
   when: teamspeak_state == 'install'
 
+# The data of an existing server, once, into an empty installation.
+- name: Import TeamSpeak
+  ansible.builtin.include_tasks: import.yml
+  when: teamspeak_state == 'import'
+
 - name: Reconfigure TeamSpeak
   ansible.builtin.include_tasks: reconfigure.yml
   when: teamspeak_state == 'reconfigure'

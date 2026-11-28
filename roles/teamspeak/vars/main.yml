@@ -104,3 +104,26 @@ teamspeak_failure: >-
   {{ ((stderr | select('search', '(?i)error') | list) or stderr or ['']) | last | trim
      if ansible_failed_result.msg | default('') is search('non-zero return code')
      else ((ansible_failed_result.msg | default('') | trim).splitlines() or ['']) | first }}
+
+# The import of an existing server (import.yml): teamspeak_import_dir without
+# trailing slashes; the marker (YAML: version, time, source), written before
+# the first change and removed once the import is recorded, so a run that
+# finds it refuses; the record of the finished import (the source), after
+# which teamspeak_import_dir is ignored; the entries of the imported server's
+# query allowlist, which files.yml keeps in the allowlist beside the role's;
+# and the helper that checks and copies the data (files/, run where it is).
+teamspeak_import_source: "{{ teamspeak_import_dir | string | trim | regex_replace('/+$', '') }}"
+teamspeak_import_marker: "{{ teamspeak_dir }}/import-in-progress"
+teamspeak_import_record: "{{ teamspeak_dir }}/import-done"
+teamspeak_import_allowlist_record: "{{ teamspeak_dir }}/import-allowlist.txt"
+teamspeak_import_helper: teamspeak_import.py
+
+# After a failed import: the database may be upgraded half way, so everything
+# the import made goes; the source stays for the next attempt.
+teamspeak_import_hint: >-
+  It left a partly imported installation, which the role does not take for a
+  finished one. To import again, first check that nothing in it is worth
+  keeping, then run docker compose down in {{ teamspeak_dir }} (if
+  {{ teamspeak_compose_file }} exists), remove {{ teamspeak_dir }} and the
+  data directory {{ teamspeak_data_dir }} (only what is in it, if it is a
+  mountpoint; not the source of the import), and run the role again.

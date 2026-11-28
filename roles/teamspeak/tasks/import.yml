@@ -1,0 +1,148 @@
+---
+# The one-time import into an empty installation (teamspeak_state import;
+# state.yml refused everything it could first): the ports checked, the marker
+# teamspeak_import_marker naming the source, the server's data copied into
+# the data directory (owned by the server, no access for others; not logs/,
+# the old names of the query lists renamed) with its allowlist kept for
+# files.yml, the files written, the server started (it upgrades the database
+# itself) and healthy with the role's credentials, then the records: the
+# edition, the version, that no privilege key is to be made (the old admins
+# keep their rights) and the import, naming the source. The marker goes last.
+# A failed import stops the server, deletes nothing and keeps the marker, so
+# every later run refuses (state.yml) until the partial installation is
+# removed as the message says.
+- name: Check that the ports are free
+  ansible.builtin.include_tasks: ports.yml
+
+- name: Create the TeamSpeak directory
+  ansible.builtin.file:
+    path: "{{ teamspeak_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Write the marker of an import in progress
+  ansible.builtin.copy:
+    dest: "{{ teamspeak_import_marker }}"
+    content: |
+      # Written by the noixdev.infra.teamspeak role while it imports a
+      # TeamSpeak server, and removed once the import is recorded. A run that
+      # finds it refuses until the partial installation is removed.
+      version: {{ teamspeak_version_effective | to_json }}
+      time: {{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') | to_json }}
+      source: {{ teamspeak_import_source | to_json }}
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Import the server
+  block:
+    - name: Create the data directory
+      ansible.builtin.file:
+        path: "{{ teamspeak_data_dir }}"
+        state: directory
+        owner: "{{ teamspeak_uid }}"
+        group: "{{ teamspeak_uid }}"
+        mode: "0750"
+
+    - name: Copy the data of the server
+      ansible.builtin.script:
+        cmd: >-
+          {{ teamspeak_import_helper }} copy {{ teamspeak_edition }}
+          {{ teamspeak_import_source | quote }} {{ teamspeak_data_dir | quote }}
+          {{ teamspeak_uid }}
+        executable: python3
+      register: teamspeak_import_copy
+      changed_when: true
+
+    - name: Note what was copied
+      ansible.builtin.set_fact:
+        teamspeak_import_copied: "{{ teamspeak_import_copy.stdout | from_json }}"
+
+    - name: Report what the import left out
+      ansible.builtin.debug:
+        msg: >-
+          The import copied {{ teamspeak_import_copied.copied | join(', ') }}
+          from {{ teamspeak_import_source }} and left out
+          {{ teamspeak_import_copied.left_out | join(', ') }} (it takes only
+          the server's database, files/, licensekey.dat, ssh_host_rsa_key and
+          the query lists).
+      when: teamspeak_import_copied.left_out | length > 0
+
+    - name: Keep the query allowlist of the imported server
+      ansible.builtin.copy:
+        dest: "{{ teamspeak_import_allowlist_record }}"
+        content: |
+          {% for ip in teamspeak_import_copied.allowlist %}
+          {{ ip }}
+          {% endfor %}
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Write the files
+      ansible.builtin.include_tasks: files.yml
+
+    - name: Start the imported TeamSpeak and check it
+      ansible.builtin.include_tasks: start.yml
+
+    - name: Record the edition and the version
+      ansible.builtin.copy:
+        dest: "{{ item.path }}"
+        content: "{{ item.value }}\n"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - {path: "{{ teamspeak_edition_record }}", value: "{{ teamspeak_edition }}"}
+        - {path: "{{ teamspeak_version_record }}", value: "{{ teamspeak_version_effective }}"}
+      loop_control:
+        label: "{{ item.path }}"
+
+    # privilege_key.yml never runs for this installation: the imported
+    # server's admins keep their rights.
+    - name: Record that no privilege key is to be made
+      ansible.builtin.copy:
+        dest: "{{ teamspeak_privilege_key_record }}"
+        content: ""
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Record the import
+      ansible.builtin.copy:
+        dest: "{{ teamspeak_import_record }}"
+        content: "{{ teamspeak_import_source }}\n"
+        owner: root
+        group: root
+        mode: "0644"
+
+  rescue:
+    - name: Note why the import failed
+      ansible.builtin.set_fact:
+        teamspeak_import_failure: "{{ teamspeak_failure | trim }}"
+
+    # Stopped, not removed: the data stays as it is.
+    - name: Stop TeamSpeak after the failed import
+      ansible.builtin.command:
+        argv: [docker, compose, stop]
+        chdir: "{{ teamspeak_dir }}"
+      changed_when: true
+      failed_when: false
+
+    - name: Fail with what to remove
+      ansible.builtin.fail:
+        msg: >-
+          The import of {{ teamspeak_import_source }} into TeamSpeak
+          {{ teamspeak_version_effective }} in {{ teamspeak_dir }} failed
+          ({{ teamspeak_import_failure }}). Is the data damaged, or from a
+          newer TeamSpeak than {{ teamspeak_version_effective }} (the server
+          upgrades the database, it cannot go back)? See docker compose logs
+          in {{ teamspeak_dir }}. {{ teamspeak_import_hint }}
+
+# Outside the block: once the import is recorded, nothing rolls it back.
+- name: Remove the marker of the import in progress
+  ansible.builtin.file:
+    path: "{{ teamspeak_import_marker }}"
+    state: absent

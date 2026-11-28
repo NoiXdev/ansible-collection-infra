@@ -137,6 +137,40 @@
       {{ teamspeak_dir }}/snapshots, not a path. The role changes nothing.
     quiet: true
 
+- name: Check that teamspeak_import_dir is an absolute path
+  ansible.builtin.assert:
+    that: >-
+      teamspeak_import_dir | string | trim == ''
+      or (teamspeak_import_source is match('^/[^/]')
+          and teamspeak_import_source.split('/')[1:] | select('in', ['', '.', '..']) | list | length == 0)
+    fail_msg: >-
+      teamspeak_import_dir {{ teamspeak_import_dir }} must be an absolute path
+      of a directory on the target host, without . or .. parts, or empty. The
+      role changes nothing.
+    quiet: true
+
+# The import copies from it into the data directory, and the hint after a
+# failed import says to remove both directories of the installation.
+- name: Check that teamspeak_import_dir lies outside the installation
+  ansible.builtin.assert:
+    that: teamspeak_import_dir | string | trim == '' or not teamspeak_import_overlaps | bool
+    fail_msg: >-
+      teamspeak_import_dir {{ teamspeak_import_source }} must lie outside
+      teamspeak_dir {{ teamspeak_dir }} and teamspeak_data_dir
+      {{ teamspeak_data_dir }}, and neither may lie inside it. Copy the data
+      to import elsewhere (for example below /srv). The role changes nothing.
+    quiet: true
+  vars:
+    teamspeak_import_overlaps: >-
+      {%- set ns = namespace(hit=false) -%}
+      {%- for path in [teamspeak_dir, teamspeak_data_dir] | map('string') | map('regex_replace', '/+$', '') -%}
+      {%- if teamspeak_import_source == path or teamspeak_import_source.startswith(path ~ '/')
+            or path.startswith(teamspeak_import_source ~ '/') -%}
+      {%- set ns.hit = true -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ns.hit }}
+
 - name: Check that teamspeak_license_file exists
   ansible.builtin.assert:
     that: teamspeak_license_file | string == '' or (lookup('ansible.builtin.fileglob', teamspeak_license_file | string) | length > 0)

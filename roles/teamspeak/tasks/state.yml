@@ -1,6 +1,8 @@
 ---
 # Reads the installation in teamspeak_dir and sets teamspeak_state:
 #   install      nothing installed yet (no edition record)
+#   import       nothing installed yet, teamspeak_import_dir set and no record
+#                of a finished import
 #   reconfigure  installed at teamspeak_version
 #   update       installed at an older version than teamspeak_version
 #   restore      a snapshot to put back (teamspeak_restore_path): the one
@@ -10,12 +12,16 @@
 # Also sets teamspeak_installed, teamspeak_installed_edition and
 # teamspeak_installed_version (empty without their records),
 # teamspeak_update_in_progress (the parsed marker of an update that did not
-# finish, empty without one) and, for a restore, teamspeak_restore_version.
-# Refuses, before any change: another edition than the recorded one, or a data
-# directory with the other edition's database (there is no migration); a data
-# directory with a server the role has no record of (unless an import is asked
-# for); a downgrade; an installation without its database; an update that
-# stopped after its snapshot, until it is restored or its marker removed; the
+# finish, empty without one), teamspeak_import_wanted and, for a restore,
+# teamspeak_restore_version.
+# Refuses, before any change: an import that did not complete (until the
+# partial installation is removed); another edition than the recorded one, or
+# a data directory with the other edition's database (there is no
+# migration); a data directory with a server the role has no record of
+# (unless an import is asked for); an import into an installation that is not
+# empty, or of a source that is missing, of the other edition, unsafe to copy
+# or with another license than teamspeak_license_file; a downgrade; an
+# installation without its database; an update that stopped after its snapshot, until it is restored or its marker removed; the
 # restore variables where they do not apply. Last, after every refusal, it
 # cleans up an update that stopped before its snapshot was complete (nothing
 # had changed; the server may be stopped, and the run starts it again).
@@ -74,6 +80,77 @@
       ts6: "{{ teamspeak_db_stats.results[1].stat.exists }}"
     teamspeak_update_in_progress: {}
 
+# Left by an import (import.yml): the marker until the import is recorded,
+# then the record. Neither is secret: the source, a version and a time.
+- name: Look for the marker and the record of an import
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - "{{ teamspeak_import_marker }}"
+    - "{{ teamspeak_import_record }}"
+  register: teamspeak_import_stats
+
+- name: Read the marker and the record of an import
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop:
+    - "{{ teamspeak_import_marker }}"
+    - "{{ teamspeak_import_record }}"
+  register: teamspeak_import_reads
+  failed_when: false
+
+- name: Note the state of the import
+  ansible.builtin.set_fact:
+    teamspeak_import_unfinished: "{{ teamspeak_import_stats.results[0].stat.exists }}"
+    teamspeak_import_done: "{{ teamspeak_import_stats.results[1].stat.exists }}"
+    teamspeak_import_done_source: "{{ teamspeak_import_reads.results[1].content | default('') | b64decode | trim }}"
+    # The source the marker names (import.yml writes it as a JSON string),
+    # or ? for a marker the role did not write.
+    teamspeak_import_unfinished_source: >-
+      {{ (teamspeak_import_reads.results[0].content | default('') | b64decode
+          | regex_findall('(?m)^source: *"?([^"]*?)"?$') + ['']) | first or '?' }}
+    teamspeak_import_wanted: >-
+      {{ teamspeak_import_dir | string | trim | length > 0
+         and not teamspeak_import_stats.results[1].stat.exists }}
+
+# The run that imported stopped between the record and the marker's removal:
+# the installation is complete and may be in use, so only the marker goes.
+- name: Refuse a marker beside the record of a finished import
+  ansible.builtin.fail:
+    msg: >-
+      {{ teamspeak_import_marker }} exists, but {{ teamspeak_import_record }}
+      records that the import of {{ teamspeak_import_done_source }} finished:
+      the run that imported it stopped before it removed the marker. The role
+      changes nothing. Check TeamSpeak in {{ teamspeak_dir }} (its channels),
+      then remove only the marker (rm {{ teamspeak_import_marker }}), not the
+      data, and run the role again.
+  when:
+    - teamspeak_import_unfinished | bool
+    - teamspeak_import_done | bool
+
+# Also without teamspeak_import_dir: the partial installation is no server
+# to install over or run.
+- name: Refuse an import that stopped half way
+  ansible.builtin.fail:
+    msg: >-
+      {{ teamspeak_import_marker }} exists: the import of
+      {{ teamspeak_import_unfinished_source }} into TeamSpeak in
+      {{ teamspeak_dir }} did not complete, so the installation is not empty
+      (the database may be half copied or half upgraded) and the import needs
+      an empty one. The role changes nothing. {{ teamspeak_import_hint }}
+  when: teamspeak_import_unfinished | bool
+
+- name: Report that the import is done
+  ansible.builtin.debug:
+    msg: >-
+      teamspeak_import_dir is ignored: the import of
+      {{ teamspeak_import_done_source }} is done ({{ teamspeak_import_record }}
+      records it). Remove teamspeak_import_dir from the inventory.
+  when:
+    - teamspeak_import_dir | string | trim | length > 0
+    - teamspeak_import_done | bool
+
 - name: Refuse another edition than the installed one
   ansible.builtin.fail:
     msg: >-
@@ -121,7 +198,7 @@
   when:
     - not teamspeak_installed | bool
     - teamspeak_db_present[teamspeak_edition] | bool
-    - teamspeak_import_dir | string | length == 0
+    - not teamspeak_import_wanted | bool
     - not teamspeak_role_install_unfinished | bool
   vars:
     teamspeak_compose_text: "{{ teamspeak_compose_read.content | default('') | b64decode }}"
@@ -130,6 +207,124 @@
       {{ teamspeak_records.results[1].content is not defined
          and '# Managed by the noixdev.infra.teamspeak role' in teamspeak_compose_text
          and ('source: ' ~ (teamspeak_data_dir | string | replace('$', '$$') | to_json)) in teamspeak_compose_text }}
+
+# The import refuses everything it can before it changes anything: it never
+# writes over a server's data, follows no link out of the source and takes
+# only the data of a server of this edition.
+- name: Check the import
+  when: teamspeak_import_wanted | bool
+  block:
+    - name: Refuse an import into an installation that is not empty
+      ansible.builtin.fail:
+        msg: >-
+          The installation in {{ teamspeak_dir }} is not empty
+          ({{ teamspeak_import_found_here | join(', ') }} exist), and there is
+          no record {{ teamspeak_import_record }} of an import into it: an
+          import needs an empty installation and never writes over a server's
+          data. To import {{ teamspeak_import_source }}, use another
+          teamspeak_dir and an empty teamspeak_data_dir; to keep the server
+          that is there, remove teamspeak_import_dir. The role changes nothing.
+      vars:
+        teamspeak_import_found_here: >-
+          {{ ([teamspeak_edition_record] if teamspeak_records.results[0].content is defined else [])
+             + ([teamspeak_version_record] if teamspeak_records.results[1].content is defined else [])
+             + ([teamspeak_data_dir ~ '/' ~ teamspeak_db_files[teamspeak_edition]]
+                if teamspeak_db_present[teamspeak_edition] | bool else []) }}
+      when: teamspeak_import_found_here | length > 0
+
+    - name: Look at the source of the import
+      ansible.builtin.script:
+        cmd: >-
+          {{ teamspeak_import_helper }} check {{ teamspeak_edition }}
+          {{ teamspeak_import_source | quote }}
+        executable: python3
+      register: teamspeak_import_check
+      changed_when: false
+      check_mode: false
+
+    - name: Note what the source of the import holds
+      ansible.builtin.set_fact:
+        teamspeak_import_found: "{{ teamspeak_import_check.stdout | from_json }}"
+
+    - name: Refuse a source of the import that is not a directory
+      ansible.builtin.fail:
+        msg: >-
+          teamspeak_import_dir {{ teamspeak_import_source }} is not a directory
+          on {{ inventory_hostname }}: copy the data directory of the server to
+          import there (with the server stopped). The role changes nothing.
+      when: not teamspeak_import_found.isdir
+
+    - name: Refuse the other edition's data
+      ansible.builtin.fail:
+        msg: >-
+          teamspeak_import_dir {{ teamspeak_import_source }} holds
+          {{ teamspeak_db_files[teamspeak_other_edition] }}, the database of
+          {{ teamspeak_other_edition }}, and teamspeak_edition is
+          {{ teamspeak_edition }}: there is no migration between TeamSpeak 3
+          and TeamSpeak 6. Import it with teamspeak_edition
+          {{ teamspeak_other_edition }}. The role changes nothing.
+      when: teamspeak_import_found.db[teamspeak_other_edition]
+
+    - name: Refuse a source of the import without a database
+      ansible.builtin.fail:
+        msg: >-
+          teamspeak_import_dir {{ teamspeak_import_source }} holds no
+          {{ teamspeak_db_files[teamspeak_edition] }}, the database of a
+          {{ teamspeak_edition }} server: it must be a copy of the server's
+          data directory (with the database, files/ and the other files
+          beside it). The role changes nothing.
+      when: not teamspeak_import_found.db[teamspeak_edition]
+
+    - name: Refuse symbolic links in the source of the import
+      ansible.builtin.fail:
+        msg: >-
+          teamspeak_import_dir {{ teamspeak_import_source }} holds symbolic
+          links, which the import does not follow:
+          {{ teamspeak_import_found.symlinks[:5] | join(', ') }}{{ ' and more' if teamspeak_import_found.symlinks | length > 5 else '' }}.
+          Replace them with what they point to (cp -rL) or remove them. The
+          role changes nothing.
+      when: teamspeak_import_found.symlinks | length > 0
+
+    - name: Refuse entries of the source the import cannot copy
+      ansible.builtin.fail:
+        msg: >-
+          teamspeak_import_dir {{ teamspeak_import_source }} holds entries the
+          import cannot copy:
+          {{ (teamspeak_import_found.wrong_type + teamspeak_import_found.unreadable)[:5] | join(', ') }}
+          ({{ 'not a regular file, or files/ not a directory' if teamspeak_import_found.wrong_type else 'not readable by root' }}).
+          Fix or remove them. The role changes nothing.
+      when: (teamspeak_import_found.wrong_type + teamspeak_import_found.unreadable) | length > 0
+
+    # The license file would replace the imported license (files.yml) with
+    # another one.
+    - name: Check the license of the import against teamspeak_license_file
+      when:
+        - teamspeak_license_file | string | length > 0
+        - teamspeak_import_found.license
+      block:
+        - name: Look at teamspeak_license_file
+          ansible.builtin.stat:
+            path: "{{ lookup('ansible.builtin.first_found', teamspeak_license_file) }}"
+            checksum_algorithm: sha256
+          delegate_to: localhost
+          become: false
+          register: teamspeak_license_local
+
+        - name: Look at the license of the import
+          ansible.builtin.stat:
+            path: "{{ teamspeak_import_source }}/licensekey.dat"
+            checksum_algorithm: sha256
+          register: teamspeak_license_imported
+
+        - name: Refuse another license than the imported one
+          ansible.builtin.fail:
+            msg: >-
+              {{ teamspeak_import_source }}/licensekey.dat differs from
+              teamspeak_license_file {{ teamspeak_license_file }}: the import
+              would replace the license of the imported server. Set
+              teamspeak_license_file to that server's license, or remove it to
+              keep the imported one. The role changes nothing.
+          when: teamspeak_license_local.stat.checksum != teamspeak_license_imported.stat.checksum
 
 # A marker that is not YAML, or lacks a field, is refused below.
 - name: Parse the marker of an update in progress
@@ -377,6 +572,7 @@
   ansible.builtin.set_fact:
     teamspeak_state: >-
       {{ 'restore' if teamspeak_restore_path | length > 0
+         else 'import' if teamspeak_import_wanted | bool
          else 'install' if not teamspeak_installed | bool
          else 'update' if teamspeak_version_cmp | int > 0
          else 'reconfigure' }}

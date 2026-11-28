@@ -19,10 +19,17 @@
 #             update (a missing tag, or a server that does not start) leaves
 #             the previous version running, an interrupted update is refused
 #             until it is restored or cleaned up.
+#   import    per edition: the data of a stopped installation (another owner,
+#             files 0600, the old names of the query lists) imported once into
+#             a fresh one with its channel and file, no privilege key; later
+#             imports are ignored; an import into an installation, of the
+#             other edition's data, of a missing or unsafe source or with
+#             another license file is refused; a failed import keeps its
+#             marker and later runs refuse.
 # Every successful converge is repeated and must change nothing.
 #
 # NOIXDEV_INFRA_TEAMSPEAK_TESTS selects scenario groups (default: all of
-# "refusals install reconfigure update").
+# "refusals install reconfigure update import").
 # The single-quoted scripts expand inside the container, not here.
 # shellcheck disable=SC2016
 set -euo pipefail
@@ -499,12 +506,132 @@ test_update() {
   done
 }
 
+# tree DIR: owners, modes, sizes and times of everything below DIR, which a
+# refused run must leave as it is.
+tree() { hx sh -c 'find "$1" -printf "%p %U:%G %m %s %T@\n" | sort' sh "$1"; }
+# down DIR: the compose project in DIR stopped and its container removed.
+down() { hx sh -c 'cd "$1" && docker compose down' sh "$1" >/dev/null 2>&1; }
+
+test_import() {
+  local ed other db odb cur cid new a=/opt/ts-a b=/opt/ts-b src=/srv/ts-import before
+  new="ts-test-import-Wn5"
+  for ed in ts3 ts6; do
+    echo "== import $ed: an existing server's data, imported once"
+    start_host
+    if [ "$ed" = ts3 ]; then
+      other=ts6 db=ts3server.sqlitedb odb=tsserver.sqlitedb cur=3.13.9
+    else
+      other=ts3 db=tsserver.sqlitedb odb=ts3server.sqlitedb cur=6.0.0-beta14
+    fi
+
+    # Installation A with a channel and a file in it (placed in the
+    # channel's directory, which the server lists), stopped, and its data
+    # copied without logs/ as a native install leaves it: another owner
+    # (uid 1000), files 0600 (Review Focus 4), the old names of the query
+    # lists.
+    once "$ed-im-a" -e teamspeak_edition=$ed -e teamspeak_dir=$a
+    cid="$(client "$ed" "$(secret_of "$ed")" channelcreate imported-chan)" || fail "$ed: channelcreate imported-chan failed"
+    hx sh -c 'mkdir -p "$1/data/files/virtualserver_1/channel_$2" && echo hello >"$1/data/files/virtualserver_1/channel_$2/hello.txt"' \
+      sh "$a" "$cid"
+    down "$a"
+    hx sh -c 'set -e
+      cp -a "$1/data" "$2"
+      rm -rf "$2/logs" "$2/query_ip_denylist.txt"
+      mv "$2/query_ip_allowlist.txt" "$2/query_ip_whitelist.txt"
+      echo 198.51.100.7 >>"$2/query_ip_whitelist.txt"
+      echo 203.0.113.9 >"$2/query_ip_blacklist.txt"
+      chown -R 1000:1000 "$2"
+      find "$2" -type f -exec chmod 600 {} +' sh "$a" "$src"
+    hx find "$src" -printf '%p %U:%G %m\n' >"$out/$ed-im-source.txt"
+
+    # Spec case 7: imported into a fresh B on the same ports, with another
+    # secret (set on start) and an allowlist of the role's.
+    converge "$ed-im-b" -e teamspeak_edition=$ed -e teamspeak_dir=$b -e teamspeak_import_dir=$src \
+      -e "$(creds "$ed" "$new")" -e '{"teamspeak_query_allowlist": ["192.0.2.10"]}'
+    grep -qF "teamspeak_import_dir is ignored" "$out/$ed-im-b-again.log" \
+      || { cat "$out/$ed-im-b-again.log" >&2; fail "$ed: the second run does not say that the import is done"; }
+    client "$ed" "$new" login-ok || fail "$ed: the imported server does not log in with the role's secret"
+    client "$ed" "$new" channelexists imported-chan || fail "$ed: the channel imported-chan was not imported"
+    client "$ed" "$new" --data-dir "$b/data" fileexists "$cid" hello.txt || fail "$ed: the file hello.txt was not imported"
+    [ "$(hx cat "$b/import-done")" = "$src" ] || fail "$ed: import-done does not name $src"
+    [ "$(hx cat "$b/edition") $(hx cat "$b/version")" = "$ed $cur" ] || fail "$ed: the records are not $ed $cur"
+    hx test ! -e "$b/import-in-progress" || fail "$ed: the marker import-in-progress is left"
+    hx test ! -e "$b/admin-privilege-key.txt" || fail "$ed: a privilege key was written for the import"
+    hx test -e "$b/privilege-key-written" || fail "$ed: the import does not record that no key is to be made"
+    [ -z "$(hx find "$b/data" ! -user 9987 -o ! -group 9987)" ] \
+      || { hx find "$b/data" -printf '%p %U:%G\n' >&2; fail "$ed: imported data not owned by 9987:9987"; }
+    [ -z "$(hx find "$b/data/files" "$b/data/$db" -perm /0007)" ] || fail "$ed: imported data is readable by others"
+    for line in 198.51.100.7 192.0.2.10 127.0.0.1 ::1; do
+      hx grep -qxF -- "$line" "$b/data/query_ip_allowlist.txt" \
+        || { hx cat "$b/data/query_ip_allowlist.txt" >&2; fail "$ed: $line is not in the imported allowlist"; }
+    done
+    hx grep -qxF 203.0.113.9 "$b/data/query_ip_denylist.txt" || fail "$ed: the blacklist was not imported as the denylist"
+    hx test ! -e "$b/data/query_ip_whitelist.txt" -a ! -e "$b/data/query_ip_blacklist.txt" || fail "$ed: an old name was copied"
+    echo "   $ed: channel, file, allowlist (old name) and denylist imported, owned by 9987, no privilege key"
+
+    # With the record, teamspeak_import_dir is ignored (an empty directory
+    # would be refused otherwise).
+    hx mkdir -p /srv/ts-other
+    unchanged "$ed-im-other" -e teamspeak_edition=$ed -e teamspeak_dir=$b -e teamspeak_import_dir=/srv/ts-other \
+      -e "$(creds "$ed" "$new")" -e '{"teamspeak_query_allowlist": ["192.0.2.10"]}'
+    grep -qF "teamspeak_import_dir is ignored" "$out/$ed-im-other.log" || fail "$ed: the ignored import is not reported"
+    [ "$(hx cat "$b/import-done")" = "$src" ] || fail "$ed: import-done changed"
+    client "$ed" "$new" channelexists imported-chan || fail "$ed: the channel is gone after the ignored import"
+    echo "   $ed: a second import into B is ignored, nothing changed"
+    down "$b"
+
+    # An installed server without import-done (A) is not imported into.
+    before="$(tree "$a")"
+    fails "$ed-im-not-empty" "is not empty" -e teamspeak_edition=$ed -e teamspeak_dir=$a -e teamspeak_import_dir=$src
+    [ "$(tree "$a")" = "$before" ] || fail "$ed: the refused import changed $a"
+    echo "   $ed-im-not-empty: refused, nothing changed"
+
+    # Sources the role refuses before it creates anything.
+    hx mkdir -p /srv/ts-wrong
+    hx sh -c 'head -c 4096 /dev/urandom >"$1"' sh "/srv/ts-wrong/$odb"
+    refused "$ed-im-other-edition" "the database of $other" -e teamspeak_edition=$ed -e teamspeak_import_dir=/srv/ts-wrong
+    fatal_msg "$out/$ed-im-other-edition.log" | grep -qF "there is no migration" || fail "$ed: the refusal does not say no migration"
+    refused "$ed-im-missing" "is not a directory" -e teamspeak_edition=$ed -e teamspeak_import_dir=/srv/nothing-here
+    refused "$ed-im-no-db" "holds no $db" -e teamspeak_edition=$ed -e teamspeak_import_dir=/srv/ts-other
+    refused "$ed-im-inside" "must lie outside" -e teamspeak_edition=$ed -e teamspeak_import_dir=$dir/data/old
+    hx cp -a "$src" /srv/ts-link
+    hx ln -s /etc /srv/ts-link/files/escape
+    refused "$ed-im-symlink" "symbolic links" -e teamspeak_edition=$ed -e teamspeak_import_dir=/srv/ts-link
+    hx cp -a "$src" /srv/ts-lic
+    hx sh -c 'echo another license >/srv/ts-lic/licensekey.dat'
+    refused "$ed-im-license" "differs from teamspeak_license_file" -e teamspeak_edition=$ed -e teamspeak_import_dir=/srv/ts-lic \
+      -e "teamspeak_license_file=$here/fixtures/licensekey.dat"
+
+    # A corrupt database: the import fails, the server is stopped, nothing is
+    # deleted, the marker stays and every later run refuses.
+    hx cp -a "$src" /srv/ts-corrupt
+    hx sh -c 'rm -f "$1-wal" "$1-shm"; head -c 4096 /dev/urandom >"$1"' sh "/srv/ts-corrupt/$db"
+    fails "$ed-im-corrupt" "The import of /srv/ts-corrupt" -e teamspeak_edition=$ed -e teamspeak_import_dir=/srv/ts-corrupt \
+      -e teamspeak_health_timeout=30
+    hx grep -qF /srv/ts-corrupt "$dir/import-in-progress" || fail "$ed: the marker of the failed import does not name its source"
+    [ "$(hx docker inspect -f '{{.State.Running}}' teamspeak-teamspeak-1)" = false ] || fail "$ed: the failed import left the server running"
+    hx test -s "$dir/data/$db" || fail "$ed: the failed import deleted the database"
+    before="$(tree "$dir")"
+    fails "$ed-im-corrupt-again" "did not complete" -e teamspeak_edition=$ed -e teamspeak_import_dir=/srv/ts-corrupt
+    fatal_msg "$out/$ed-im-corrupt-again.log" | grep -qF "remove $dir and the data directory $dir/data" \
+      || fail "$ed: the refusal does not say what to remove"
+    fatal_msg "$out/$ed-im-corrupt-again.log" | grep -qF "the import of /srv/ts-corrupt into" \
+      || fail "$ed: the refusal does not name the source of the failed import"
+    fails "$ed-im-corrupt-no-import" "did not complete" -e teamspeak_edition=$ed
+    [ "$(tree "$dir")" = "$before" ] || fail "$ed: a run after the failed import changed $dir"
+    echo "   $ed: a failed import keeps its marker and stops the server; later runs refuse"
+
+    no_secrets
+    ! grep -rqF -- "$new" "$out" || fail "$ed: the import's secret is in a file of $out"
+  done
+}
+
 # All groups by default; NOIXDEV_INFRA_TEAMSPEAK_TESTS="refusals" runs only it.
-scenarios="${NOIXDEV_INFRA_TEAMSPEAK_TESTS:-refusals install reconfigure update}"
+scenarios="${NOIXDEV_INFRA_TEAMSPEAK_TESTS:-refusals install reconfigure update import}"
 for s in $scenarios; do
   case "$s" in
-    refusals | install | reconfigure | update) "test_$s" ;;
-    *) fail "unknown scenario group $s (refusals install reconfigure update)" ;;
+    refusals | install | reconfigure | update | import) "test_$s" ;;
+    *) fail "unknown scenario group $s (refusals install reconfigure update import)" ;;
   esac
 done
 echo "== all teamspeak tests passed"

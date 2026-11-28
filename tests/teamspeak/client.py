@@ -10,7 +10,10 @@ from the environment. Commands (exit 0 for yes, 1 for no or a failure):
     login-ok                   the secret logs in as serveradmin
     channelcreate NAME         makes a permanent channel, prints its cid
     channelexists NAME         a channel of that name exists
-    fileexists CID NAME        the channel's file list holds NAME
+    fileexists CID NAME        the channel's file list holds NAME (ts3); for
+                               ts6, whose API key cannot list files over
+                               HTTP, the channel CID exists and NAME is in
+                               its directory below --data-dir on disk
 """
 
 import argparse
@@ -113,6 +116,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--edition", choices=["ts3", "ts6"], required=True)
     parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--data-dir", help="ts6 fileexists: the server's data directory on the host")
     parser.add_argument("command", choices=["login-ok", "channelcreate", "channelexists", "fileexists"])
     parser.add_argument("args", nargs="*")
     args = parser.parse_args()
@@ -132,10 +136,15 @@ def main():
             channels = query.run("channellist")
             return 0 if any(c.get("channel_name") == args.args[0] for c in channels) else 1
         cid, name = args.args
-        if args.edition == "ts3":
-            files = query.run(f"ftgetfilelist cid={cid} cpw= path=\\/")
-        else:
-            files = query.run("ftgetfilelist", cid=cid, cpw="", path="/")
+        if args.edition == "ts6":
+            if not args.data_dir:
+                raise Failed("ts6 fileexists needs --data-dir")
+            channels = query.run("channellist")
+            if not any(str(c.get("cid")) == cid for c in channels):
+                return 1
+            path = os.path.join(args.data_dir, "files", "virtualserver_1", f"channel_{cid}", name)
+            return 0 if os.path.isfile(path) else 1
+        files = query.run(f"ftgetfilelist cid={cid} cpw= path=\\/")
         return 0 if any(f.get("name") == name for f in files) else 1
     except (Failed, OSError) as exc:
         print(f"{args.command}: {exc}", file=sys.stderr)

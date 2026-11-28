@@ -88,7 +88,10 @@ argument_specs:
         type: path
         description: >-
           Directory on the target host with the data of an existing server of
-          the same edition, imported once into an empty installation.
+          the same edition (a copy of its data directory, made with the server
+          stopped), imported once into an empty installation, without a new
+          privilege key; ignored once the import is recorded. Outside
+          teamspeak_dir and teamspeak_data_dir, without symbolic links.
       teamspeak_snapshots_keep:
         type: int
         description: Snapshots taken before updates; the newest N are kept.

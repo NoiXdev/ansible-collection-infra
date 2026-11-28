@@ -62,7 +62,14 @@ teamspeak_env: {}
 # (or has passed); 0 turns the warning off.
 teamspeak_license_warn_days: 21
 # A directory on the target host with the data of an existing server of the
-# same edition, imported once into an empty installation.
+# same edition (a copy of its data directory, made with the server stopped),
+# imported once into an empty installation: the database, files/,
+# licensekey.dat, ssh_host_rsa_key and the query allow- and denylists (also
+# their old names *_whitelist.txt and *_blacklist.txt), owned by the server
+# afterwards; logs/ and anything else are left out. No privilege key is made:
+# the old admins keep their rights. Once the import is recorded
+# (teamspeak_dir/import-done) the variable is ignored. It must lie outside
+# teamspeak_dir and teamspeak_data_dir and hold no symbolic links.
 teamspeak_import_dir: ""
 # Snapshots taken before updates; the newest N are kept.
 teamspeak_snapshots_keep: 3
