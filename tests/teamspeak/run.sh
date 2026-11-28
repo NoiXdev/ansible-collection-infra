@@ -221,9 +221,9 @@ test_reconfigure() {
     start_host
     allow="$dir/data/query_ip_allowlist.txt"
     cur="$(secret_of "$ed")"
-    converge "$ed-rc-install" -e teamspeak_edition=$ed
+    converge "$ed-rc-install" -e teamspeak_edition=$ed -e teamspeak_license_warn_days=0
     if [ "$ed" = ts6 ]; then
-      ! grep -qF "TeamSpeak 6 license ends" "$out/$ed-rc-install.log" || fail "$ed: a license warning with 21 warn days left"
+      ! grep -qF "TeamSpeak 6 license" "$out/$ed-rc-install.log" || fail "$ed: a license warning with the warning switched off"
     fi
 
     # Spec case 3: a new secret, the old one stops working.
@@ -265,8 +265,9 @@ test_reconfigure() {
       [ "$(hx cat "$dir/data/licensekey.dat")" = "$(cat "$here/fixtures/licensekey.dat")" ] || fail "$ed: licensekey.dat differs from the fixture"
       echo "   $ed: licensekey.dat is 9987:9987 600 with the fixture's content"
     else
-      converge "$ed-rc-warn" -e teamspeak_edition=$ed -e "$(creds "$ed" "$cur")" -e teamspeak_license_warn_days=3650
-      grep -qF "TeamSpeak 6 license ends on 2027-02-01" "$out/$ed-rc-warn.log" \
+      converge "$ed-rc-warn" -e teamspeak_edition=$ed -e "$(creds "$ed" "$cur")" -e teamspeak_license_warn_days=100000
+      # beta14's end date; the warning says "ends" before it and "ended" after it.
+      grep -qE "TeamSpeak 6 license (ends|ended) on 2027-02-01" "$out/$ed-rc-warn.log" \
         || { cat "$out/$ed-rc-warn.log" >&2; fail "$ed: no license warning with the end date"; }
       grep -qF "Update to the next beta" "$out/$ed-rc-warn.log" || fail "$ed: the warning does not say what to do"
       echo "   $ed: the license end date 2027-02-01 is warned about, the run succeeds"

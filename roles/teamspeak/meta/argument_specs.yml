@@ -83,7 +83,7 @@ argument_specs:
           0600).
       teamspeak_license_warn_days:
         type: int
-        description: ts6, warn when the license's end date is closer (days).
+        description: ts6, warn when the license's end date is closer (days) or has passed; 0 turns the warning off.
       teamspeak_import_dir:
         type: path
         description: >-
