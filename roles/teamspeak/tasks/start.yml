@@ -1,0 +1,32 @@
+---
+# Brings the project up with the files as they are (recreating what a changed
+# compose file or env file needs), restarts the container when a file it reads
+# only at start changed (the allowlist, the license file), and requires a
+# healthy server. Used by install and reconfigure.
+- name: Start TeamSpeak
+  community.docker.docker_compose_v2:
+    project_src: "{{ teamspeak_dir }}"
+    state: present
+    pull: missing
+    recreate: auto
+    remove_orphans: true
+  register: teamspeak_up
+
+- name: Restart TeamSpeak for the files it reads at start
+  community.docker.docker_compose_v2:
+    project_src: "{{ teamspeak_dir }}"
+    state: restarted
+  when: teamspeak_files_changed | bool and teamspeak_up is not changed
+
+- name: Check that TeamSpeak is healthy
+  ansible.builtin.include_tasks: health.yml
+
+- name: Fail when TeamSpeak is not healthy
+  ansible.builtin.fail:
+    msg: >-
+      TeamSpeak {{ teamspeak_version_effective }} in {{ teamspeak_dir }} is not
+      healthy within {{ teamspeak_health_timeout }} seconds
+      ({{ teamspeak_health_reason }}); see docker compose logs in
+      {{ teamspeak_dir }} (it shows secrets of the first start: keep it to
+      yourself).
+  when: not teamspeak_healthy

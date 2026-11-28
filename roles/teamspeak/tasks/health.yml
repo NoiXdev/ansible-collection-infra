@@ -44,3 +44,43 @@
          else 'TeamSpeak ' ~ teamspeak_health_answer.version | default('?') ~ ' answers' }}
   vars:
     teamspeak_health_answer: "{{ teamspeak_health.stdout | default('{}', true) | from_json if teamspeak_health.rc == 0 else {} }}"
+
+# TS6 beta licenses end on a date the server prints at every start. The log
+# of the container since its (re)creation holds it, and the first start's
+# privilege key too: the task is no_log, nothing of the log reaches the
+# output.
+- name: Read the license end date of the TS6 beta
+  ansible.builtin.command:
+    argv: [docker, compose, --project-directory, "{{ teamspeak_dir }}", logs, --no-color, --no-log-prefix]
+  register: teamspeak_license_log
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+  when: teamspeak_edition == 'ts6' and teamspeak_healthy | bool
+
+- name: Note the license end date and whether to warn
+  ansible.builtin.set_fact:
+    teamspeak_license_end: "{{ teamspeak_license_end_date | to_datetime('%a %b %d %H:%M:%S %Y') }}"
+    teamspeak_license_warning: >-
+      {{ 'The TeamSpeak 6 license ends on ' ~ (teamspeak_license_end_date | to_datetime('%a %b %d %H:%M:%S %Y')).strftime('%Y-%m-%d')
+         ~ ', in ' ~ teamspeak_license_days_left ~ ' days (teamspeak_license_warn_days is ' ~ teamspeak_license_warn_days
+         ~ '). Update to the next beta (teamspeak_version) before the server stops.'
+         if teamspeak_license_days_left | int < teamspeak_license_warn_days | int else '' }}
+  vars:
+    teamspeak_license_end_date: >-
+      {{ (teamspeak_license_log.stdout ~ teamspeak_license_log.stderr)
+         | regex_findall('ending date\s*:\s*([A-Za-z]{3}\s+[A-Za-z]{3}\s+[0-9]+\s+[0-9:]+\s+[0-9]{4})')
+         | last | regex_replace('\s+', ' ') }}
+    teamspeak_license_days_left: >-
+      {{ ((teamspeak_license_end_date | to_datetime('%a %b %d %H:%M:%S %Y')) - now().replace(tzinfo=None)).days }}
+  when:
+    - teamspeak_edition == 'ts6'
+    - teamspeak_healthy | bool
+    - (teamspeak_license_log.stdout ~ teamspeak_license_log.stderr) is search('ending date')
+  no_log: true
+
+- name: Warn that the TS6 license ends soon
+  noixdev.infra.warn:
+    msg: "{{ teamspeak_license_warning }}"
+  when: teamspeak_license_warning | default('') | length > 0

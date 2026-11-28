@@ -43,7 +43,8 @@ teamspeak_allowlist_file: "{{ teamspeak_data_dir }}/query_ip_allowlist.txt"
 # address of everything that comes through a published port, is known for the
 # query allowlist.
 teamspeak_service: teamspeak
-teamspeak_network: "{{ teamspeak_project }}"
+teamspeak_network: "{{ teamspeak_project }}_teamspeak"
+teamspeak_network_label: noixdev.infra.teamspeak
 # The uid and gid the server runs as in both images.
 teamspeak_uid: 9987
 # The plaintext query the role speaks, on 127.0.0.1 of the host.

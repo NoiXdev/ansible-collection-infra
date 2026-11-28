@@ -1,8 +1,32 @@
 ---
 # The project directory, the data directory, the query helper, the env file
-# with the secrets, the project network, the query allowlist and the compose
-# file. Starts nothing; teamspeak_files_changed says whether a file the
-# running server reads changed (the env file or the allowlist).
+# with the secrets, the project network, the query allowlist, the license file and
+# the compose file. Starts nothing; teamspeak_files_changed says whether a file the
+# running server reads changed (the env file, the allowlist or the license file).
+# The project's network is named after the project; one of that name that the
+# role did not create belongs to someone else. Checked before any change.
+# With the docker CLI: the Docker modules need the Docker SDK for Python,
+# which a host with only Docker's packages lacks.
+- name: Read the project network
+  ansible.builtin.command:
+    argv: [docker, network, inspect, "{{ teamspeak_network }}"]
+  register: teamspeak_network_inspect
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check that the project network is the role's
+  ansible.builtin.assert:
+    that: >-
+      teamspeak_network_inspect.rc != 0
+      or (teamspeak_network_inspect.stdout | from_json)[0].Labels | default({}, true)
+         | dict2items | selectattr('key', 'equalto', teamspeak_network_label) | list | length > 0
+    fail_msg: >-
+      The Docker network {{ teamspeak_network }} exists but the role did not create it (it lacks the label
+      {{ teamspeak_network_label }}); the role would join an unrelated network. Remove or rename that network,
+      or change teamspeak_dir (its basename is the project name). The role changes nothing.
+    quiet: true
+
 - name: Create the TeamSpeak directory
   ansible.builtin.file:
     path: "{{ teamspeak_dir }}"
@@ -39,19 +63,9 @@
   register: teamspeak_env_written
   no_log: true
 
-# With the docker CLI: the Docker modules need the Docker SDK for Python,
-# which a host with only Docker's packages lacks.
-- name: Read the project network
-  ansible.builtin.command:
-    argv: [docker, network, inspect, --format, "{{ '{{json .IPAM.Config}}' }}", "{{ teamspeak_network }}"]
-  register: teamspeak_network_inspect
-  changed_when: false
-  failed_when: false
-  check_mode: false
-
 - name: Create the project network
   ansible.builtin.command:
-    argv: [docker, network, create, "{{ teamspeak_network }}"]
+    argv: [docker, network, create, --label, "{{ teamspeak_network_label }}={{ teamspeak_project }}", "{{ teamspeak_network }}"]
   changed_when: true
   when: teamspeak_network_inspect.rc != 0
 
@@ -83,6 +97,18 @@
          | unique }}
   register: teamspeak_allowlist_written
 
+# The server reads licensekey.dat in its data directory at start.
+- name: Install the license file
+  ansible.builtin.copy:
+    src: "{{ teamspeak_license_file }}"
+    dest: "{{ teamspeak_data_dir }}/licensekey.dat"
+    owner: "{{ teamspeak_uid }}"
+    group: "{{ teamspeak_uid }}"
+    mode: "0600"
+  register: teamspeak_license_written
+  no_log: true
+  when: teamspeak_license_file | string | length > 0
+
 - name: Write the compose file
   ansible.builtin.template:
     src: compose.yaml.j2
@@ -93,4 +119,5 @@
 
 - name: Note whether the server's files changed
   ansible.builtin.set_fact:
-    teamspeak_files_changed: "{{ teamspeak_env_written is changed or teamspeak_allowlist_written is changed }}"
+    teamspeak_files_changed: "{{ teamspeak_env_written is changed or teamspeak_allowlist_written is changed
+       or teamspeak_license_written is changed }}"

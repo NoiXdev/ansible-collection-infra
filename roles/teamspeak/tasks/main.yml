@@ -28,29 +28,6 @@
   ansible.builtin.include_tasks: install.yml
   when: teamspeak_state == 'install'
 
-# Until reconfigure.yml: the files as they are and the server running and
-# healthy.
-- name: Check that TeamSpeak runs
+- name: Reconfigure TeamSpeak
+  ansible.builtin.include_tasks: reconfigure.yml
   when: teamspeak_state == 'reconfigure'
-  block:
-    - name: Write the files
-      ansible.builtin.include_tasks: files.yml
-
-    - name: Start TeamSpeak
-      community.docker.docker_compose_v2:
-        project_src: "{{ teamspeak_dir }}"
-        state: present
-        pull: missing
-        remove_orphans: true
-
-    - name: Check that TeamSpeak is healthy
-      ansible.builtin.include_tasks: health.yml
-
-    - name: Fail when TeamSpeak is not healthy
-      ansible.builtin.fail:
-        msg: >-
-          TeamSpeak {{ teamspeak_installed_version }} in {{ teamspeak_dir }} is
-          not healthy within {{ teamspeak_health_timeout }} seconds
-          ({{ teamspeak_health_reason }}); see docker compose logs in
-          {{ teamspeak_dir }}.
-      when: not teamspeak_healthy

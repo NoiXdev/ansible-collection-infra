@@ -8,10 +8,13 @@
 #             reaches a log, the query logs in with the role's credentials,
 #             voice and file transfer public, the queries on 127.0.0.1, no
 #             secret in compose.yaml.
+#   reconfigure  per edition: a new admin password / API key (also one with
+#             $, # and %), the query allowlist, the TS3 license file and the
+#             TS6 license end warning, all in place on a running server.
 # Every successful converge is repeated and must change nothing.
 #
 # NOIXDEV_INFRA_TEAMSPEAK_TESTS selects scenario groups (default: all of
-# "refusals install").
+# "refusals install reconfigure").
 # The single-quoted scripts expand inside the container, not here.
 # shellcheck disable=SC2016
 set -euo pipefail
@@ -127,6 +130,12 @@ test_refusals() {
     refused "$ed-allowlist" "teamspeak_query_allowlist" -e teamspeak_edition=$ed -e '{"teamspeak_query_allowlist": ["10.0.0.300/8"]}'
     refused "$ed-mountpoint" "teamspeak_data_dir" -e teamspeak_edition=$ed -e teamspeak_data_dir_mountpoint=true
   done
+  # A network of the project's name that the role did not create.
+  for ed in ts3 ts6; do
+    hx docker network create teamspeak_teamspeak >/dev/null
+    refused "$ed-foreign-network" "teamspeak_teamspeak" -e teamspeak_edition=$ed
+    hx docker network rm teamspeak_teamspeak >/dev/null
+  done
   refused edition "teamspeak_edition" -e teamspeak_edition=ts5
   refused ts3-version-old "teamspeak_version" -e teamspeak_edition=ts3 -e teamspeak_version=3.12.1
   refused ts6-version-major "teamspeak_version" -e teamspeak_edition=ts6 -e teamspeak_version=6.x
@@ -196,12 +205,82 @@ time.sleep(86400)' >/dev/null 2>&1
   done
 }
 
+# creds EDITION SECRET: the -e JSON that sets the edition's query secret.
+creds() {
+  if [ "$1" = ts3 ]; then
+    printf '{"teamspeak_query_admin_password": "%s"}' "$2"
+  else
+    printf '{"teamspeak_query_api_key": "%s"}' "$2"
+  fi
+}
+
+test_reconfigure() {
+  local ed cur new special allow
+  for ed in ts3 ts6; do
+    echo "== reconfigure $ed: credentials, allowlist, license"
+    start_host
+    allow="$dir/data/query_ip_allowlist.txt"
+    cur="$(secret_of "$ed")"
+    converge "$ed-rc-install" -e teamspeak_edition=$ed
+    if [ "$ed" = ts6 ]; then
+      ! grep -qF "TeamSpeak 6 license ends" "$out/$ed-rc-install.log" || fail "$ed: a license warning with 21 warn days left"
+    fi
+
+    # Spec case 3: a new secret, the old one stops working.
+    new="ts-test-new-Kd2"
+    converge "$ed-rc-secret" -e teamspeak_edition=$ed -e "$(creds "$ed" "$new")"
+    client "$ed" "$new" login-ok || fail "$ed: the new secret does not log in"
+    ! client "$ed" "$cur" login-ok 2>/dev/null || fail "$ed: the old secret still logs in"
+    echo "   $ed: a new secret logs in, the old one does not"
+
+    # Review Focus 3: $, # and % reach the server unchanged.
+    special='ts-$x#%-Zq8'
+    converge "$ed-rc-special" -e teamspeak_edition=$ed -e "$(creds "$ed" "$special")"
+    client "$ed" "$special" login-ok || fail "$ed: the secret with \$, # and % does not log in"
+    ! client "$ed" "$new" login-ok 2>/dev/null || fail "$ed: the previous secret still logs in"
+    ! hx grep -qF -- 'Zq8' "$dir/compose.yaml" || fail "$ed: the secret is in compose.yaml"
+    [ "$(hx stat -c '%U:%G %a' "$dir/teamspeak.env")" = "root:root 600" ] || fail "$ed: teamspeak.env is not root:root 600"
+    echo "   $ed: a secret with \$, # and % logs in unchanged"
+    cur="$special"
+
+    # The allowlist: written with the fixed addresses, a removed address goes.
+    converge "$ed-rc-allow" -e teamspeak_edition=$ed -e "$(creds "$ed" "$cur")" \
+      -e '{"teamspeak_query_allowlist": ["192.0.2.10", "2001:db8::/32"]}'
+    for line in 192.0.2.10 2001:db8::/32 127.0.0.1 ::1; do
+      hx grep -qxF -- "$line" "$allow" || { hx cat "$allow" >&2; fail "$ed: $line is not in the allowlist"; }
+    done
+    [ "$(hx grep -c . "$allow")" = 5 ] || { hx cat "$allow" >&2; fail "$ed: the allowlist has not 5 lines (4 + the gateway)"; }
+    client "$ed" "$cur" login-ok || fail "$ed: the query does not log in after the allowlist change"
+    converge "$ed-rc-allow-less" -e teamspeak_edition=$ed -e "$(creds "$ed" "$cur")" \
+      -e '{"teamspeak_query_allowlist": ["192.0.2.10"]}'
+    ! hx grep -qxF -- 2001:db8::/32 "$allow" || fail "$ed: the removed address is still in the allowlist"
+    hx grep -qxF -- 192.0.2.10 "$allow" || fail "$ed: the kept address left the allowlist"
+    [ "$(hx grep -c . "$allow")" = 4 ] || { hx cat "$allow" >&2; fail "$ed: the allowlist has not 4 lines"; }
+    echo "   $ed: the allowlist holds the fixed addresses, the gateway and the owner's; a removed one goes"
+
+    if [ "$ed" = ts3 ]; then
+      converge "$ed-rc-license" -e teamspeak_edition=$ed -e "$(creds "$ed" "$cur")" \
+        -e "teamspeak_license_file=$here/fixtures/licensekey.dat"
+      [ "$(hx stat -c '%u:%g %a' "$dir/data/licensekey.dat")" = "9987:9987 600" ] || fail "$ed: licensekey.dat is not 9987:9987 600"
+      [ "$(hx cat "$dir/data/licensekey.dat")" = "$(cat "$here/fixtures/licensekey.dat")" ] || fail "$ed: licensekey.dat differs from the fixture"
+      echo "   $ed: licensekey.dat is 9987:9987 600 with the fixture's content"
+    else
+      converge "$ed-rc-warn" -e teamspeak_edition=$ed -e "$(creds "$ed" "$cur")" -e teamspeak_license_warn_days=3650
+      grep -qF "TeamSpeak 6 license ends on 2027-02-01" "$out/$ed-rc-warn.log" \
+        || { cat "$out/$ed-rc-warn.log" >&2; fail "$ed: no license warning with the end date"; }
+      grep -qF "Update to the next beta" "$out/$ed-rc-warn.log" || fail "$ed: the warning does not say what to do"
+      echo "   $ed: the license end date 2027-02-01 is warned about, the run succeeds"
+    fi
+    no_secrets
+  done
+}
+
 # All groups by default; NOIXDEV_INFRA_TEAMSPEAK_TESTS="refusals" runs only it.
-scenarios="${NOIXDEV_INFRA_TEAMSPEAK_TESTS:-refusals install}"
+scenarios="${NOIXDEV_INFRA_TEAMSPEAK_TESTS:-refusals install reconfigure}"
 for s in $scenarios; do
   case "$s" in
-    refusals | install) "test_$s" ;;
-    *) fail "unknown scenario group $s (refusals install)" ;;
+    refusals | install | reconfigure) "test_$s" ;;
+    *) fail "unknown scenario group $s (refusals install reconfigure)" ;;
   esac
 done
 echo "== all teamspeak tests passed"
