@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- `traefik`: `traefik_network_ipv6_subnet` (default empty) gives the shared network an IPv6
+  subnet, such as the ULA `fd00:172:31:255::/64`. Without it, Docker's userland proxy accepts
+  IPv6 clients and Traefik logs the network's gateway as their address; with it, Docker forwards
+  IPv6 like IPv4 and Traefik sees the real one. Needs Docker 27 or later with ip6tables on. The
+  role does not convert an existing network: when the network's IPv6 setting differs from the
+  variable, it stops before any change and names the steps (stop the projects attached to it,
+  `docker network rm`, rerun the role). An invalid subnet is refused too.
+- `crowdsec`: `crowdsec_traefik` (default `false`) reads Traefik's access log (the traefik role
+  with `traefik_access_log: true`): CrowdSec follows the Traefik container's output through
+  Docker (`crowdsec_traefik_container`, default `traefik-traefik-1`), the
+  `crowdsecurity/traefik` collection is installed, and the Traefik network
+  (`crowdsec_traefik_networks`, by default `traefik_network_subnet` and
+  `traefik_network_ipv6_subnet`) is never banned. It needs Docker on the host and refuses
+  `crowdsec_bouncer_docker_user: false`.
+- `crowdsec`: new scenarios for failed logins in every HTTP access log CrowdSec reads,
+  `noixdev/http-login-bf` (per IPv4 address) and `noixdev/http-login-bf-ipv6` (per IPv6 /64),
+  one file each in `/etc/crowdsec/scenarios/` (`noixdev-http-login-bf.yaml`,
+  `noixdev-http-login-bf-ipv6.yaml`). `crowdsec_http_login_failures`
+  lists what counts as a failed login (path, statuses, method, default `POST`); the default is
+  Portainer's `POST /api/auth` answered 422, which the hub's brute-force scenarios do not count.
+  More than `crowdsec_http_login_capacity` (5) failures faster than one per
+  `crowdsec_http_login_leakspeed` (`1m`) ban the client. The files are written on every host with
+  the crowdsec role, also without HTTP logs (they then never fire); an empty list removes them.
+  Malformed entries are refused before the role changes the host.
+
 ## 0.9.0 — 2026-12-01
 
 - `portainer`: `portainer_traefik_middlewares` (default `[]`) attaches Traefik middlewares to the

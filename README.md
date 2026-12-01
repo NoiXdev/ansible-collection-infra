@@ -20,7 +20,7 @@ are on the documentation site.
 | `base` | Packages, time zone, unattended upgrades, swap, journald limit, sshd hardening |
 | `docker` | Docker CE with the compose plugin and a managed `daemon.json` |
 | `tailscale` | Tailscale node, optionally a subnet router |
-| `traefik` | Standalone Traefik with DNS-01 certificates (optionally an HTTP-01 resolver next to them), a Docker socket proxy and optional error pages |
+| `traefik` | Standalone Traefik with DNS-01 certificates (optionally an HTTP-01 resolver next to them), a Docker socket proxy and optional error pages; an optional dual-stack network (`traefik_network_ipv6_subnet`) so IPv6 clients reach Traefik with their real address |
 | `portainer` | Portainer server or agent; an agent can register itself as an environment on a server through its API (`portainer_agent_register_url`, `portainer_agent_register_api_token`, see the role's argument specs); Traefik middlewares on the server's UI route (`portainer_traefik_middlewares`) |
 | `dashy` | Dashy start page from configuration, behind Traefik |
 | `watchtower` | Watchtower that updates containers which opt in by label, on a schedule |
@@ -46,7 +46,7 @@ are on the documentation site.
 | `pulsix_worker` | Any number of remote Pulsix workers, enrolled with one-time tokens |
 | `pulsix_agent` | Pulsix agent installed and enrolled with a pinned version, and on request the removal of Netdata, the Zabbix agent and the Checkmk agent once the agent is connected |
 | `fail2ban` | fail2ban on the systemd journal with nftables bans |
-| `crowdsec` | CrowdSec agent and its firewall bouncer, which also covers published Docker ports |
+| `crowdsec` | CrowdSec agent and its firewall bouncer, which also covers published Docker ports; reads Traefik's access log on request (`crowdsec_traefik`) and bans repeated failed logins (`crowdsec_http_login_failures`, Portainer's by default; IPv4 per address, IPv6 per /64) |
 | `oh_my_zsh` | zsh with one shared, pinned Oh My Zsh checkout and a managed `~/.zshrc` per user, with the noix theme or your own |
 | `motd` | Login banner in `/etc/update-motd.d` with a title, your own lines and system information |
 | `nodejs` | Node.js from NodeSource, one pinned major series, with global npm packages at exact versions |
