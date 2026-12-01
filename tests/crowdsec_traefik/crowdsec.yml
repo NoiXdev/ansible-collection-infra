@@ -1,0 +1,7 @@
+---
+# The crowdsec role alone, for its refusals.
+- name: CrowdSec
+  hosts: all
+  vars_files: [vars.yml]
+  roles:
+    - noixdev.infra.crowdsec

@@ -17,19 +17,42 @@ crowdsec_collections:
   - crowdsecurity/sshd
 
 # One file per entry in /etc/crowdsec/acquis.d: name, then the acquisition
-# keys as CrowdSec expects them. Traefik access logs, for example (needs
-# Traefik writing its access log to a file the host can read, and the
-# crowdsecurity/traefik collection):
-#   - name: traefik
-#     source: file
-#     filenames: [/opt/traefik/logs/access.log]
-#     labels: {type: traefik}
+# keys as CrowdSec expects them. Traefik's access log comes from
+# crowdsec_traefik below, not from an entry here.
 crowdsec_acquisitions:
   - name: sshd
     source: journalctl
     journalctl_filter: [_SYSTEMD_UNIT=ssh.service]
     labels:
       type: syslog
+
+# Traefik's access log (the traefik role with traefik_access_log: true):
+# CrowdSec follows the Traefik container's output through Docker
+# (acquis.d/noixdev-traefik.yaml), installs crowdsecurity/traefik and never
+# bans crowdsec_traefik_networks. Needs Docker on the host and the bouncer in
+# DOCKER-USER (crowdsec_bouncer_docker_user unset or true).
+crowdsec_traefik: false
+# The container compose names from the traefik role's project and service.
+crowdsec_traefik_container: traefik-traefik-1
+# Never banned while crowdsec_traefik is on: requests that reach Traefik
+# through Docker's userland proxy (loopback ones, for example) come from the
+# network's gateway. Defaults to the traefik role's subnets, read from the
+# inventory when set there.
+crowdsec_traefik_networks: >-
+  {{ [traefik_network_subnet | default('172.31.255.0/24', true)]
+     + ([traefik_network_ipv6_subnet] if traefik_network_ipv6_subnet | default('', true) | length > 0 else []) }}
+
+# Failed logins in every HTTP access log CrowdSec reads (Traefik, nginx): a
+# request with the method (default POST), the path (without query string)
+# and one of the statuses of an entry. More than crowdsec_http_login_capacity
+# of them faster than one per crowdsec_http_login_leakspeed ban the client:
+# an IPv4 address, or an IPv6 client's whole /64. Empty: no such scenario.
+crowdsec_http_login_failures:
+  # Portainer answers a wrong password with 422.
+  - path: /api/auth
+    status: [422]
+crowdsec_http_login_capacity: 5
+crowdsec_http_login_leakspeed: 1m
 
 # The package writes acquis.d/setup.*.yaml for the services it detects on
 # first install. They would read the same logs as crowdsec_acquisitions a

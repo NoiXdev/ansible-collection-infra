@@ -1,0 +1,50 @@
+# {{ ansible_managed }}
+# Failed logins on the paths of crowdsec_http_login_failures, in every HTTP
+# access log CrowdSec reads (Traefik, nginx). IPv4 clients count per address
+# (noixdev-http-login-bf.yaml), IPv6 clients per /64, since a client can
+# change addresses within its /64 at will (noixdev-http-login-bf-ipv6.yaml).
+{% set crowdsec_login_match %}
+{%- for entry in crowdsec_http_login_failures -%}
+{{ ' || ' if not loop.first }}(evt.Parsed.verb == '{{ entry.method | default('POST') }}' && Split(evt.Meta.http_path, '?')[0] == '{{ entry.path }}' && evt.Meta.http_status in [{{ entry.status | map('string') | map('regex_replace', '^(.*)$', "'\\1'") | join(', ') }}])
+{%- endfor -%}
+{% endset %}
+{% if crowdsec_login_ipv6 | bool %}
+type: leaky
+name: noixdev/http-login-bf-ipv6
+description: "Failed logins (crowdsec_http_login_failures), per IPv6 /64"
+filter: "evt.Meta.log_type == 'http_access-log' && IsIPV6(evt.Meta.source_ip) && ({{ crowdsec_login_match }})"
+groupby: 'IpToRange(evt.Meta.source_ip, "/64")'
+capacity: {{ crowdsec_http_login_capacity }}
+leakspeed: "{{ crowdsec_http_login_leakspeed }}"
+blackhole: 1m
+scope:
+  type: Range
+  expression: 'IpToRange(evt.Meta.source_ip, "/64")'
+labels:
+  service: http
+  behavior: "http:bruteforce"
+  label: "HTTP login brute force"
+  confidence: 3
+  spoofable: 0
+  classification:
+    - attack.T1110
+  remediation: true
+{% else %}
+type: leaky
+name: noixdev/http-login-bf
+description: "Failed logins (crowdsec_http_login_failures), per IPv4 address"
+filter: "evt.Meta.log_type == 'http_access-log' && !IsIPV6(evt.Meta.source_ip) && ({{ crowdsec_login_match }})"
+groupby: evt.Meta.source_ip
+capacity: {{ crowdsec_http_login_capacity }}
+leakspeed: "{{ crowdsec_http_login_leakspeed }}"
+blackhole: 1m
+labels:
+  service: http
+  behavior: "http:bruteforce"
+  label: "HTTP login brute force"
+  confidence: 3
+  spoofable: 0
+  classification:
+    - attack.T1110
+  remediation: true
+{% endif %}

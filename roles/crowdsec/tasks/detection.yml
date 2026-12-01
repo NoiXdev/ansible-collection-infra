@@ -14,7 +14,7 @@
     argv: "{{ ['cscli', 'collections', 'install'] + crowdsec_missing_collections }}"
   vars:
     crowdsec_missing_collections: >-
-      {{ crowdsec_collections
+      {{ crowdsec_collections_effective
          | difference(crowdsec_installed_names) }}
   when: crowdsec_missing_collections | length > 0
   changed_when: true
@@ -45,7 +45,7 @@
       {{ dict(crowdsec_inspected_collections.results | map(attribute='stdout') | map('from_json') | map(attribute='name')
               | zip(crowdsec_inspected_collections.results | map(attribute='stdout') | map('from_json')
                     | map(attribute='collections', default=[]) | map('default', [], true))) }}
-    crowdsec_wanted_collections: "{{ crowdsec_collections }}"
+    crowdsec_wanted_collections: "{{ crowdsec_collections_effective }}"
 
 # One round per installed collection is enough to reach every depth.
 - name: Add the dependencies of the listed collections
@@ -81,7 +81,7 @@
     owner: root
     group: root
     mode: "0644"
-  loop: "{{ crowdsec_acquisitions }}"
+  loop: "{{ crowdsec_acquisitions_effective }}"
   loop_control:
     label: "{{ item.name }}"
   notify: Reload crowdsec
@@ -90,7 +90,7 @@
   ansible.builtin.find:
     paths: /etc/crowdsec/acquis.d
     patterns: "{{ ['noixdev-*.yaml'] + (['setup.*.yaml'] if crowdsec_remove_setup_acquisitions else []) }}"
-    excludes: "{{ crowdsec_acquisitions | map(attribute='name') | map('regex_replace', '^(.*)$', 'noixdev-\\1.yaml') | list }}"
+    excludes: "{{ crowdsec_acquisitions_effective | map(attribute='name') | map('regex_replace', '^(.*)$', 'noixdev-\\1.yaml') | list }}"
   register: crowdsec_stale_acquisitions
 
 - name: Remove stale acquisitions
@@ -140,6 +140,32 @@
       {{ labels | join(', ') }}
   when: (crowdsec_acquis_sources | length > 0) or (crowdsec_foreign_acquisition_files.files | length > 0)
   register: crowdsec_foreign_acquisitions_warning
+
+# One file per scenario: cscli lists only the first scenario of a file.
+- name: Write the login failure scenarios
+  ansible.builtin.template:
+    src: noixdev-http-login-bf.yaml.j2
+    dest: "/etc/crowdsec/scenarios/{{ item.file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ crowdsec_login_scenario_files }}"
+  loop_control:
+    label: "{{ item.file }}"
+  vars:
+    crowdsec_login_ipv6: "{{ item.ipv6 }}"
+  when: crowdsec_http_login_failures | length > 0
+  notify: Reload crowdsec
+
+- name: Remove the login failure scenarios
+  ansible.builtin.file:
+    path: "/etc/crowdsec/scenarios/{{ item.file }}"
+    state: absent
+  loop: "{{ crowdsec_login_scenario_files }}"
+  loop_control:
+    label: "{{ item.file }}"
+  when: crowdsec_http_login_failures | length == 0
+  notify: Reload crowdsec
 
 - name: Write the allowlist parser
   ansible.builtin.copy:

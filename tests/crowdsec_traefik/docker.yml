@@ -1,0 +1,7 @@
+---
+# Docker alone, before the crowdsec refusals that need it on the host.
+- name: Docker
+  hosts: all
+  vars_files: [vars.yml]
+  roles:
+    - noixdev.infra.docker

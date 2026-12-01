@@ -164,6 +164,7 @@
         - iptables -S INPUT
         - iptables -S DOCKER-USER
         - ss -Htln sport = :8081
+        - cscli scenarios list -o json
       register: verify_cs
       changed_when: false
       failed_when: false
@@ -181,6 +182,10 @@
           - "'CROWDSEC_CHAIN' in verify_cs.results[6].stdout"
           - "'CROWDSEC_CHAIN' in verify_cs.results[7].stdout"
           - verify_cs.results[8].stdout_lines | length == 1
+          # The default login failure scenarios, without crowdsec_traefik.
+          - "'noixdev/http-login-bf' in (verify_cs.results[9].stdout | from_json).scenarios | map(attribute='name')"
+          - "'noixdev/http-login-bf-ipv6' in (verify_cs.results[9].stdout | from_json).scenarios | map(attribute='name')"
+          - "'crowdsecurity/traefik' not in verify_collections"
         fail_msg: "{{ verify_cs.results | map(attribute='stdout') | list }}"
       vars:
         verify_collections: >-

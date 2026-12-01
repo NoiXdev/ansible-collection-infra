@@ -3,9 +3,14 @@
 # network (traefik_network_ipv6_subnet), on a throwaway systemd Ubuntu host.
 # Clients reach it from containers on an outer dual-stack network with
 # documentation addresses, which no allowlist covers:
-#   refusals  bad settings fail before the role changes the host.
+#   refusals  bad settings fail before the role changes the host (the
+#             crowdsec role also on a host without Docker).
 #   ban       the Traefik network is dual stack and Traefik logs the clients'
-#             real addresses, IPv4 and IPv6.
+#             real addresses, IPv4 and IPv6; repeated failed Portainer logins
+#             get the client banned at the firewall (IPv4 per address, IPv6
+#             per /64) while another client, failed POSTs to other paths and
+#             clients that reach Traefik through Docker's userland proxy
+#             (loopback, logged as the network's gateway) are never banned.
 # Every successful converge is repeated and must change nothing.
 #
 # CROWDSEC_TRAEFIK_UBUNTU selects the release (default 24.04);
@@ -35,6 +40,7 @@ attacker_v4="$v4.20" attacker_v6="$v6::20"
 # In another /64 than the attacker.
 bystander_v4="$v4.30" bystander_v6="$v6:1::30"
 traefik_v6_subnet="$(sed -n 's/^traefik_network_ipv6_subnet: *//p' "$here/vars.yml")"
+admin_password="$(sed -n 's/^portainer_admin_password: *//p' "$here/vars.yml")"
 
 cleanup() {
   [ "${KEEP:-0}" = 1 ] && return
@@ -124,21 +130,113 @@ get() {
     --resolve "portainer.test:80:$addr" "$@" http://portainer.test/ || true
 }
 
+# login CLIENT FAMILY PASSWORD [PATH]: the status of a Portainer login (POST
+# PATH, default /api/auth) as admin from CLIENT over FAMILY; CLIENT "host"
+# sends it from inside the host to 127.0.0.1 or [::1], through Docker's
+# userland proxy.
+login() {
+  local client="$1" family="$2" password="$3" path="${4:-/api/auth}" addr
+  local body="{\"username\":\"admin\",\"password\":\"$password\"}"
+  if [ "$client" = host ]; then
+    if [ "$family" = 6 ]; then addr="[::1]"; else addr=127.0.0.1; fi
+    hx curl -s -o /dev/null -w '%{http_code}' --max-time 5 --resolve "portainer.test:80:$addr" \
+      -H 'Content-Type: application/json' -d "$body" "http://portainer.test$path" || true
+    return
+  fi
+  if [ "$family" = 6 ]; then addr="[$host_v6]"; else addr="$host_v4"; fi
+  docker exec "$client" curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
+    --resolve "portainer.test:80:$addr" -H 'Content-Type: application/json' -d "$body" \
+    "http://portainer.test$path" || true
+}
+
+# fail_logins NAME CLIENT FAMILY [PATH] [EXPECTED]: 7 failed logins, 1.2 s
+# apart, each answered with EXPECTED (default 422). Portainer's own limiter
+# allows a burst of 10 logins and then one a second, keyed on the peer, which
+# behind Traefik is Traefik for every client; beyond it every login is
+# answered 403 for an hour.
+fail_logins() {
+  local name="$1" client="$2" family="$3" path="${4:-/api/auth}" expected="${5:-422}" i code
+  for i in 1 2 3 4 5 6 7; do
+    code="$(login "$client" "$family" wrong-password "$path")"
+    [ "$code" = "$expected" ] || fail "$name: failed login $i got $code, not $expected"
+    sleep 1.2
+  done
+}
+
+# decisions: one line "<scope> <value> <scenario>" per active decision.
+decisions() {
+  hx cscli decisions list -o json | python3 -I -c '
+import json, sys
+for alert in json.load(sys.stdin) or []:
+    for d in alert.get("decisions") or []:
+        print(d["scope"], d["value"], d["scenario"])'
+}
+
+# wait_decision SCOPE VALUE SCENARIO: a ban decision appears within 60 s.
+wait_decision() {
+  local i
+  for i in $(seq 1 60); do
+    decisions | grep -qxF "$1 $2 $3" && return 0
+    sleep 1
+  done
+  decisions >&2 || true
+  fail "no $1 decision for $2 by $3 within 60 s"
+}
+
+# wait_blocked CLIENT FAMILY: the client's requests stop getting through
+# within 30 s (the bouncer pulls decisions every 10 s).
+wait_blocked() {
+  local i
+  for i in $(seq 1 30); do
+    [ "$(get "$1" "$2")" != 000 ] || return 0
+    sleep 1
+  done
+  fail "IPv$2: $1 still gets through 30 s after its ban"
+}
+
 test_refusals() {
   echo "== refusals: bad settings fail before any change"
   start_host
-  refused traefik-v6-prefix "traefik_network_ipv6_subnet" converge.yml /opt/traefik \
+  refused crowdsec-no-docker "crowdsec_traefik needs Docker" crowdsec.yml /etc/crowdsec
+  play "$here/docker.yml" >"$out/docker.log" 2>&1 || { cat "$out/docker.log" >&2; fail "docker failed"; }
+  refused crowdsec-acquisition-name "crowdsec_acquisitions" crowdsec.yml /etc/crowdsec \
+    -e '{"crowdsec_acquisitions": [{"name": "traefik", "source": "journalctl", "journalctl_filter": ["_SYSTEMD_UNIT=x.service"], "labels": {"type": "syslog"}}]}'
+  refused crowdsec-docker-user "crowdsec_bouncer_docker_user" crowdsec.yml /etc/crowdsec \
+    -e '{"crowdsec_bouncer_docker_user": false}'
+  refused crowdsec-container "crowdsec_traefik_container" crowdsec.yml /etc/crowdsec \
+    -e '{"crowdsec_traefik_container": "traefik traefik"}'
+  refused crowdsec-networks "crowdsec_traefik_networks" crowdsec.yml /etc/crowdsec \
+    -e '{"crowdsec_traefik_networks": ["10.0.0.300/8"]}'
+  local case entries
+  for case in relative query quote status method nostatus nopath; do
+    case "$case" in
+      relative) entries='[{"path": "api/auth", "status": [422]}]' ;;
+      query) entries='[{"path": "/api/auth?x=1", "status": [422]}]' ;;
+      quote) entries='[{"path": "/api/a'"'"'b", "status": [422]}]' ;;
+      status) entries='[{"path": "/api/auth", "status": [42]}]' ;;
+      method) entries='[{"path": "/api/auth", "status": [422], "method": "post"}]' ;;
+      nostatus) entries='[{"path": "/api/auth", "status": []}]' ;;
+      nopath) entries='[{"status": [422]}]' ;;
+    esac
+    refused "crowdsec-login-$case" "crowdsec_http_login_failures" crowdsec.yml /etc/crowdsec \
+      -e "{\"crowdsec_http_login_failures\": $entries}"
+  done
+  refused crowdsec-capacity "crowdsec_http_login_capacity" crowdsec.yml /etc/crowdsec \
+    -e '{"crowdsec_http_login_capacity": 0}'
+  refused crowdsec-leakspeed "crowdsec_http_login_leakspeed" crowdsec.yml /etc/crowdsec \
+    -e '{"crowdsec_http_login_leakspeed": "1 minute"}'
+  refused traefik-v6-prefix "traefik_network_ipv6_subnet" traefik.yml /opt/traefik \
     -e traefik_network_ipv6_subnet=fd00::/129
-  refused traefik-v6-ipv4 "traefik_network_ipv6_subnet" converge.yml /opt/traefik \
+  refused traefik-v6-ipv4 "traefik_network_ipv6_subnet" traefik.yml /opt/traefik \
     -e traefik_network_ipv6_subnet=172.31.0.0/24
   # An IPv4-only network of the name, as a host built before IPv6 has it.
   hx docker network create proxy >/dev/null
-  refused traefik-v6-existing "docker network rm proxy" converge.yml /opt/traefik
+  refused traefik-v6-existing "docker network rm proxy" traefik.yml /opt/traefik
   [ "$(hx docker network inspect -f '{{.EnableIPv6}}' proxy)" = false ] || fail "the refusal changed the network proxy"
   hx docker network rm proxy >/dev/null
   # And the other way: a dual-stack network the settings no longer want.
   hx docker network create --ipv6 --subnet fd00:1::/64 proxy >/dev/null
-  refused traefik-v6-dropped "docker network rm proxy" converge.yml /opt/traefik \
+  refused traefik-v6-dropped "docker network rm proxy" traefik.yml /opt/traefik \
     -e traefik_network_ipv6_subnet=
   hx docker network rm proxy >/dev/null
 }
@@ -160,6 +258,47 @@ test_ban() {
   hx docker logs traefik-traefik-1 2>&1 | grep -q "^$attacker_v6 - " \
     || { hx docker logs traefik-traefik-1 2>&1 | tail -n 5 >&2; fail "Traefik's access log does not show the attacker's IPv6 address $attacker_v6"; }
   echo "   Traefik logs $attacker_v4 and $attacker_v6"
+
+  echo "== ban: CrowdSec reads Traefik and bans failed logins"
+  hx test -f /etc/crowdsec/acquis.d/noixdev-traefik.yaml || fail "acquis.d/noixdev-traefik.yaml is missing"
+  hx cscli collections list -o json | grep -qF '"crowdsecurity/traefik"' || fail "crowdsecurity/traefik is not installed"
+  local scenario
+  for scenario in noixdev/http-login-bf noixdev/http-login-bf-ipv6; do
+    hx cscli scenarios list -o json | grep -qF "\"$scenario\"" || fail "the scenario $scenario is not loaded"
+  done
+
+  # Not counted: failed POSTs to a path that is not listed, and failed logins
+  # that reach Traefik through Docker's userland proxy (logged as the
+  # network's gateway).
+  fail_logins other-path "$bystander" 4 /api/other 404
+  fail_logins loopback-v4 host 4
+  fail_logins loopback-v6 host 6
+
+  local code
+  fail_logins attacker-v4 "$attacker" 4
+  wait_decision Ip "$attacker_v4" noixdev/http-login-bf
+  wait_blocked "$attacker" 4
+  echo "   IPv4: $attacker_v4 banned and blocked"
+  fail_logins attacker-v6 "$attacker" 6
+  wait_decision Range "$v6::/64" noixdev/http-login-bf-ipv6
+  wait_blocked "$attacker" 6
+  echo "   IPv6: $v6::/64 banned and blocked"
+
+  for family in 4 6; do
+    code="$(get "$bystander" "$family")"
+    [ "$code" = 200 ] || fail "IPv$family: the bystander got $code for the Portainer UI after the bans"
+    code="$(login "$bystander" "$family" "$admin_password")"
+    [ "$code" = 200 ] || fail "IPv$family: the bystander's correct login got $code"
+  done
+  echo "   the bystander still logs in over IPv4 and IPv6"
+
+  # Exactly the attacker's two decisions: none for the bystander, the
+  # Traefik network, its gateway or loopback.
+  local want got
+  want="$(printf '%s\n' "Ip $attacker_v4 noixdev/http-login-bf" "Range $v6::/64 noixdev/http-login-bf-ipv6" | sort)"
+  got="$(decisions | sort)"
+  [ "$got" = "$want" ] || { echo "$got" >&2; fail "unexpected ban decisions (above)"; }
+  echo "   no decision for the bystander, the Traefik network or loopback"
 }
 
 # All groups by default; NOIXDEV_INFRA_CROWDSEC_TRAEFIK_TESTS="ban" runs only it.

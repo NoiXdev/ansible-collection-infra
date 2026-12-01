@@ -50,6 +50,50 @@ argument_specs:
           filenames or journalctl_filter, labels). Files of entries removed
           from the list are deleted. Keep at least one source; CrowdSec does
           not start without.
+      crowdsec_traefik:
+        type: bool
+        description: >-
+          Read Traefik's access log (the traefik role with traefik_access_log:
+          true): CrowdSec follows the Traefik container's output through
+          Docker (acquis.d/noixdev-traefik.yaml), the crowdsecurity/traefik
+          collection is installed and crowdsec_traefik_networks are never
+          banned. Needs Docker on the host and refuses
+          crowdsec_bouncer_docker_user false. For real IPv6 client addresses
+          give the Traefik network an IPv6 subnet
+          (traefik_network_ipv6_subnet). Turned off, the acquisition and the
+          allowlist entries go; the collection stays.
+      crowdsec_traefik_container:
+        type: str
+        description: Name of the Traefik container (traefik-traefik-1 for the traefik role's defaults).
+      crowdsec_traefik_networks:
+        type: list
+        elements: str
+        description: >-
+          Addresses or CIDRs never banned while crowdsec_traefik is on: the
+          Traefik network, whose gateway is the client of requests that pass
+          Docker's userland proxy. Default: traefik_network_subnet (or
+          172.31.255.0/24) and traefik_network_ipv6_subnet when set.
+      crowdsec_http_login_failures:
+        type: list
+        elements: dict
+        description: >-
+          Failed logins, counted in every HTTP access log CrowdSec reads:
+          entries with path (starts with /, no query string), status (list
+          of status codes) and optionally method (default POST). Default:
+          Portainer's POST /api/auth answered 422. The role writes the
+          scenarios noixdev/http-login-bf (IPv4, per address) and
+          noixdev/http-login-bf-ipv6 (per /64) to
+          /etc/crowdsec/scenarios/ (noixdev-http-login-bf.yaml and
+          noixdev-http-login-bf-ipv6.yaml); an empty list
+          removes the files.
+      crowdsec_http_login_capacity:
+        type: int
+        description: Failed logins a client may have in the bucket; one more bans it (default 5).
+      crowdsec_http_login_leakspeed:
+        type: str
+        description: >-
+          How fast the bucket empties, one failed login per this duration
+          (default 1m): a client failing more slowly is never banned.
       crowdsec_remove_setup_acquisitions:
         type: bool
         description: >-

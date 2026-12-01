@@ -4,12 +4,6 @@
     name: "{{ crowdsec_bouncer_package }}"
     state: present
 
-- name: Look for Docker
-  ansible.builtin.stat:
-    path: /usr/bin/docker
-  register: crowdsec_docker_binary
-  when: crowdsec_bouncer_docker_user is none
-
 - name: Read the registered bouncers
   ansible.builtin.command:
     cmd: cscli bouncers list -o json
