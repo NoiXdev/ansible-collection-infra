@@ -36,6 +36,19 @@
     quiet: true
   when: portainer_mode == 'server' and portainer_admin_password | length > 0
 
+- name: Check the route middlewares
+  ansible.builtin.assert:
+    that:
+      - portainer_mode == 'server'
+      - portainer_host | length > 0
+      - portainer_traefik_middlewares | select('match', '^[^,\\s]+\\Z') | list | length == portainer_traefik_middlewares | length
+    fail_msg: >-
+      portainer_traefik_middlewares needs portainer_mode server and a
+      portainer_host, and each entry must be a middleware name without
+      commas or whitespace, such as anubis@file.
+    quiet: true
+  when: portainer_traefik_middlewares | length > 0
+
 - name: Create the Portainer directory
   ansible.builtin.file:
     path: "{{ portainer_dir }}"

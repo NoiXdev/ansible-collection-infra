@@ -42,6 +42,19 @@ traefik_dynamic_files:
           headers:
             customResponseHeaders:
               X-Test-Entrypoint: alt
+  # Two middlewares on the Portainer route (portainer_traefik_middlewares):
+  # verify.yml asserts both headers, which proves the label and the join.
+  portainer-test-mw.yml:
+    http:
+      middlewares:
+        test-portainer-a:
+          headers:
+            customResponseHeaders:
+              X-Test-Portainer-A: a
+        test-portainer-b:
+          headers:
+            customResponseHeaders:
+              X-Test-Portainer-B: b
 
 dns_bind: [127.0.0.1, 192.0.2.53]
 dns_allow: [127.0.0.0/8]
@@ -56,6 +69,7 @@ dns_records:
   - { name: peer-missing.example.test, tailscale_peer: peer-missing }
 
 portainer_host: portainer.test
+portainer_traefik_middlewares: [test-portainer-a@file, test-portainer-b@file]
 portainer_agent_secret: test-agent-secret-0000000000000000
 portainer_admin_password: test-admin-password-0000
 

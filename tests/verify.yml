@@ -30,6 +30,27 @@
       delay: 2
       until: verify_portainer.status in [200, 307]
 
+    - name: The Portainer route carries its middlewares
+      ansible.builtin.assert:
+        that:
+          - verify_portainer.x_test_portainer_a | default('') == 'a'
+          - verify_portainer.x_test_portainer_b | default('') == 'b'
+        fail_msg: >-
+          The Portainer route lacks a middleware header (A:
+          {{ verify_portainer.x_test_portainer_a | default('missing') }}, B:
+          {{ verify_portainer.x_test_portainer_b | default('missing') }}).
+        quiet: true
+      when: not (test_portainer_no_middlewares | default(false) | bool)
+
+    - name: The Portainer route has no middlewares
+      ansible.builtin.assert:
+        that:
+          - verify_portainer.x_test_portainer_a is not defined
+          - verify_portainer.x_test_portainer_b is not defined
+        fail_msg: The Portainer route still carries a test middleware.
+        quiet: true
+      when: test_portainer_no_middlewares | default(false) | bool
+
     - name: Portainer created the admin from the password file
       ansible.builtin.uri:
         url: http://127.0.0.1/api/auth

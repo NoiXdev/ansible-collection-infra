@@ -27,6 +27,9 @@ services:
 {% if portainer_traefik_entrypoint %}
       - traefik.http.routers.portainer.entrypoints={{ portainer_traefik_entrypoint }}
 {% endif %}
+{% if portainer_traefik_middlewares | length > 0 %}
+      - "traefik.http.routers.portainer.middlewares={{ portainer_traefik_middlewares | join(',') }}"
+{% endif %}
       # Plain HTTP stays on the compose networks; Traefik terminates TLS.
       - traefik.http.services.portainer.loadbalancer.server.port=9000
 {% endif %}

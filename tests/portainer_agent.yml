@@ -71,6 +71,8 @@
         name: noixdev.infra.portainer
       vars:
         portainer_mode: agent
+        # vars.yml gives the server route middlewares; an agent has no route.
+        portainer_traefik_middlewares: []
         portainer_dir: /opt/portainer-agent
         portainer_project: portainer-agent
         portainer_agent_bind: ["{{ ansible_default_ipv4.address }}"]

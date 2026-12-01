@@ -38,6 +38,13 @@ argument_specs:
       portainer_traefik_entrypoint:
         type: str
         description: Server only. Traefik entrypoint for the route; empty uses Traefik's default.
+      portainer_traefik_middlewares:
+        type: list
+        elements: str
+        default: []
+        description: >-
+          Server only, with portainer_host. Traefik middlewares for the route, such as
+          anubis@file; joined with commas into the router's middlewares label.
       portainer_bind:
         type: list
         elements: str

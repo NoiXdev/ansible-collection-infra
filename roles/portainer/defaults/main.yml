@@ -18,6 +18,9 @@ portainer_admin_password: ""
 portainer_host: ""
 portainer_traefik_network: proxy
 portainer_traefik_entrypoint: ""
+# Server only, with portainer_host: Traefik middlewares of the UI route, such
+# as anubis@file, joined with commas into the router's middlewares label.
+portainer_traefik_middlewares: []
 # server: also publish the UI (9443) on these addresses; empty publishes nothing
 portainer_bind: []
 

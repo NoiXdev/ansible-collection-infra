@@ -8,6 +8,8 @@
     - role: noixdev.infra.portainer
       vars:
         portainer_mode: agent
+        # vars.yml gives the server route middlewares; an agent has no route.
+        portainer_traefik_middlewares: []
         portainer_dir: /opt/portainer-register-invalid
         portainer_project: portainer-register-invalid
         portainer_agent_bind: ["127.0.0.1"]

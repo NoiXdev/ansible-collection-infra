@@ -60,6 +60,14 @@ grep -Eq 'changed=0 +unreachable=0 +failed=0' "$out/idempotence.log" \
 echo "== verify"
 play "$here/verify.yml"
 
+echo "== portainer route without middlewares"
+play "$here/converge.yml" -e '{"portainer_traefik_middlewares": []}' >"$out/portainer-mw-off.log" \
+  || { cat "$out/portainer-mw-off.log" >&2; exit 1; }
+play "$here/verify.yml" -e test_portainer_no_middlewares=true >"$out/portainer-mw-off-verify.log" \
+  || { cat "$out/portainer-mw-off-verify.log" >&2; echo "the Portainer route kept its middlewares" >&2; exit 1; }
+play "$here/converge.yml" >"$out/portainer-mw-on.log" \
+  || { cat "$out/portainer-mw-on.log" >&2; exit 1; }
+
 echo "== idempotence once the workers have enrolled"
 play "$here/converge.yml" | tee "$out/idempotence-enrolled.log"
 grep -Eq 'changed=0 +unreachable=0 +failed=0' "$out/idempotence-enrolled.log" \
@@ -121,6 +129,17 @@ for url in 'http://deploy:S3cretHead/tail@portainer.invalid' 'http://deploy:1234
     || { echo "the password of the URL shows up in the output" >&2; exit 1; }
   docker exec "$host" test ! -e /opt/portainer-register-invalid \
     || { echo "portainer changed the host before checking the registration settings" >&2; exit 1; }
+done
+
+echo "== portainer refuses invalid route middlewares"
+for case in agent nohost comma space newline empty dict; do
+  if play "$here/portainer_middlewares_invalid.yml" -e "test_case=$case" >"$out/portainer-mw-$case.log" 2>&1; then
+    echo "portainer accepted the route middlewares of case $case" >&2; exit 1
+  fi
+  grep -q "portainer_traefik_middlewares" "$out/portainer-mw-$case.log" \
+    || { cat "$out/portainer-mw-$case.log" >&2; echo "case $case was not refused for its middlewares" >&2; exit 1; }
+  docker exec "$host" test ! -e /opt/portainer-mw-invalid \
+    || { echo "portainer changed the host before checking the route middlewares (case $case)" >&2; exit 1; }
 done
 
 echo "== portainer agent registers itself"
