@@ -1,0 +1,14 @@
+---
+# What run.sh calls on the systemd test host; Docker comes from the plays
+# (converge.yml), so the crowdsec refusals can run on a host without it.
+- name: Prepare
+  hosts: all
+  tasks:
+    # The base role installs ca-certificates and curl on the servers; the test
+    # image has neither.
+    - name: Install the packages the tests call
+      ansible.builtin.apt:
+        name: [ca-certificates, curl]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600

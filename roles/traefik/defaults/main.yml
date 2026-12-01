@@ -13,6 +13,12 @@ traefik_network: proxy
 traefik_network_subnet: 172.31.255.0/24
 traefik_network_range: 172.31.255.0/25
 traefik_address: 172.31.255.254
+# IPv6 subnet of the network (an IPv6 network in CIDR form, such as a ULA
+# /64: fd00:172:31:255::/64). Set, the network is dual stack: Docker forwards
+# IPv6 clients like IPv4 ones and Traefik sees their real addresses, not the
+# network's gateway. Empty: IPv4 only. An existing network is not converted;
+# the role stops and says how (see the traefik guide).
+traefik_network_ipv6_subnet: ""
 
 # - name: entrypoint name
 #   port: container port (and host port unless host_port is set)

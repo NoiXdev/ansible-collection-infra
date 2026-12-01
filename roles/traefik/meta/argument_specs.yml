@@ -40,6 +40,18 @@ argument_specs:
       traefik_address:
         type: str
         description: Fixed address of Traefik on the shared network.
+      traefik_network_ipv6_subnet:
+        type: str
+        description: >-
+          IPv6 subnet of the shared network (CIDR, such as the ULA
+          fd00:172:31:255::/64). Set, the network is dual stack, so Docker
+          forwards IPv6 clients with ip6tables and Traefik sees their real
+          addresses instead of the network's gateway; needs Docker 27 or
+          later with ip6tables on. Empty (default) keeps the network IPv4
+          only. The role does not convert an existing network: it stops,
+          before any change, when the network's IPv6 setting differs, and
+          names the steps (stop the attached projects, remove the network,
+          rerun).
       traefik_entrypoints:
         type: list
         elements: dict

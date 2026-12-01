@@ -67,6 +67,100 @@
     quiet: true
   when: traefik_error_pages_enabled
 
+# IPv6 on the shared network: Docker then forwards IPv6 clients with
+# ip6tables (DNAT) instead of its userland proxy, so Traefik sees their real
+# addresses, not the network's gateway. Python's ipaddress validates the
+# subnet and gives the form Docker reports it in.
+- name: Check the IPv6 subnet of the Traefik network
+  when: traefik_network_ipv6_subnet | length > 0
+  block:
+    - name: Read the IPv6 subnet
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import ipaddress, sys
+            n = ipaddress.ip_network(sys.argv[1])
+            assert n.version == 6
+            print(n.compressed)
+          - "{{ traefik_network_ipv6_subnet }}"
+      register: traefik_ipv6_subnet_read
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Require an IPv6 network
+      ansible.builtin.assert:
+        that: traefik_ipv6_subnet_read.rc == 0
+        fail_msg: >-
+          traefik_network_ipv6_subnet '{{ traefik_network_ipv6_subnet }}' is not an
+          IPv6 network in CIDR form without host bits, such as fd00:172:31:255::/64.
+        quiet: true
+
+    - name: Read the Docker version
+      ansible.builtin.command:
+        argv: [docker, version, --format, "{{ '{{' }}.Server.Version{{ '}}' }}"]
+      register: traefik_docker_version
+      changed_when: false
+      check_mode: false
+
+    - name: Check for daemon.json
+      ansible.builtin.stat:
+        path: /etc/docker/daemon.json
+      register: traefik_daemon_json_stat
+
+    - name: Read daemon.json
+      ansible.builtin.slurp:
+        src: /etc/docker/daemon.json
+      register: traefik_daemon_json
+      when: traefik_daemon_json_stat.stat.exists
+
+    - name: Require ip6tables in Docker
+      ansible.builtin.assert:
+        that:
+          - traefik_docker_version.stdout | trim is version('27.0', '>=')
+          - (traefik_daemon_json.content | default('e30=') | b64decode | from_json).ip6tables | default(true) | bool
+        fail_msg: >-
+          traefik_network_ipv6_subnet needs Docker 27 or later with ip6tables on
+          (daemon.json without "ip6tables": false); Docker
+          {{ traefik_docker_version.stdout | trim }} would keep proxying IPv6
+          clients, and Traefik would not see their addresses.
+        quiet: true
+
+# Compose cannot change a network that other projects' containers use, and
+# the role must not stop containers it does not own.
+- name: Read the Traefik network
+  ansible.builtin.command:
+    argv: [docker, network, inspect, "{{ traefik_network }}"]
+  register: traefik_network_inspect
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Refuse a network with another IPv6 setting
+  ansible.builtin.assert:
+    that: >-
+      (traefik_network_current.EnableIPv6 | bool) == (traefik_network_ipv6_wanted | length > 0)
+      and traefik_network_current_ipv6 == traefik_network_ipv6_wanted
+    fail_msg: >-
+      The Docker network {{ traefik_network }} exists
+      {{ 'with the IPv6 subnet ' ~ (traefik_network_current_ipv6 | join(', ')) if traefik_network_current.EnableIPv6 | bool else 'without IPv6' }},
+      but traefik_network_ipv6_subnet asks for
+      {{ traefik_network_ipv6_wanted | join(', ') if traefik_network_ipv6_wanted else 'none' }}.
+      Stop the compose projects attached to it, remove it with
+      'docker network rm {{ traefik_network }}', rerun this role, then start
+      them again.
+    quiet: true
+  vars:
+    traefik_network_current: "{{ (traefik_network_inspect.stdout | from_json)[0] }}"
+    traefik_network_current_ipv6: >-
+      {{ (traefik_network_current.IPAM.Config | default([], true)) | map(attribute='Subnet')
+         | select('search', ':') | map('lower') | list }}
+    traefik_network_ipv6_wanted: >-
+      {{ [traefik_ipv6_subnet_read.stdout | trim | lower] if traefik_network_ipv6_subnet | length > 0 else [] }}
+  when: traefik_network_inspect.rc == 0
+
 - name: Create the Traefik directories
   ansible.builtin.file:
     path: "{{ item.path }}"

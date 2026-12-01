@@ -1,0 +1,15 @@
+---
+# Plain HTTP: the test needs no certificates.
+traefik_entrypoints:
+  - name: web
+    port: 80
+    as_default: true
+traefik_access_log: true
+traefik_network_ipv6_subnet: fd00:172:31:255::/64
+
+crowdsec_traefik: true
+
+portainer_mode: server
+portainer_host: portainer.test
+portainer_traefik_entrypoint: web
+portainer_admin_password: test-portainer-admin-pw

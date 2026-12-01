@@ -34,6 +34,8 @@
 #   graylog      tests/graylog/run.sh (Graylog with Traefik), per release
 #   watchtower   tests/watchtower/run.sh
 #   teamspeak    tests/teamspeak/run.sh (TeamSpeak 3 and 6)
+#   crowdsec_traefik tests/crowdsec_traefik/run.sh (CrowdSec on Traefik's access
+#                log, a dual-stack Traefik network, Portainer), per release
 #
 # -j N runs up to N entries at the same time (default 1). The suites keep
 # their containers, ports and output directories apart, so any of them can
@@ -93,7 +95,7 @@ out="$here/output/all"
 # <suite>-<release>). tests/attest.sh and
 # .github/scripts/verify-tests-attestation.sh read these lines (keep each on
 # one line): an attestation needs every entry.
-all_suites=(e2e host services harbor listmonk paperless tandoor n8n anubis mailcow cloudpanel pulsix_agent backrest vaultwarden postal waf varnish graylog watchtower teamspeak)
+all_suites=(e2e host services harbor listmonk paperless tandoor n8n anubis mailcow cloudpanel pulsix_agent backrest vaultwarden postal waf varnish graylog watchtower teamspeak crowdsec_traefik)
 # shellcheck disable=SC2034 # read by releases_of (eval) and attest_carry.py
 {
 host_releases=(24.04 26.04)
@@ -104,6 +106,7 @@ postal_releases=(24.04 26.04)
 waf_releases=(24.04 26.04)
 varnish_releases=(24.04 26.04)
 graylog_releases=(24.04 26.04)
+crowdsec_traefik_releases=(24.04 26.04)
 }
 # The variable that gives a release suite its one release, when it is not
 # <SUITE>_UBUNTU (the suite name in capitals); <SUITE>_UBUNTU always selects

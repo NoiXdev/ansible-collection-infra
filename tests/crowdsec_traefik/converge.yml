@@ -1,0 +1,10 @@
+---
+# As on a Klubkern host: Docker, CrowdSec before Traefik, Portainer behind it.
+- name: Converge
+  hosts: all
+  vars_files: [vars.yml]
+  roles:
+    - noixdev.infra.docker
+    - noixdev.infra.crowdsec
+    - noixdev.infra.traefik
+    - noixdev.infra.portainer
