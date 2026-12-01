@@ -7,8 +7,8 @@
   IPv6 clients and Traefik logs the network's gateway as their address; with it, Docker forwards
   IPv6 like IPv4 and Traefik sees the real one. Needs Docker 27 or later with ip6tables on. The
   role does not convert an existing network: when the network's IPv6 setting differs from the
-  variable, it stops before any change and names the steps (stop the projects attached to it,
-  `docker network rm`, rerun the role). An invalid subnet is refused too.
+  variable, it stops before any change and names the steps (`docker compose down` of the projects
+  attached to it, `docker network rm`, rerun the role). Any spelling of the subnet works. An invalid subnet is refused too.
 - `crowdsec`: `crowdsec_traefik` (default `false`) reads Traefik's access log (the traefik role
   with `traefik_access_log: true`): CrowdSec follows the Traefik container's output through
   Docker (`crowdsec_traefik_container`, default `traefik-traefik-1`), the
@@ -23,7 +23,8 @@
   lists what counts as a failed login (path, statuses, method, default `POST`); the default is
   Portainer's `POST /api/auth` answered 422, which the hub's brute-force scenarios do not count.
   More than `crowdsec_http_login_capacity` (5) failures faster than one per
-  `crowdsec_http_login_leakspeed` (`1m`) ban the client. The files are written on every host with
+  `crowdsec_http_login_leakspeed` (`1m`) ban the client; an IPv6 /64 that holds an allowlisted
+  address is not banned. The files are written on every host with
   the crowdsec role, also without HTTP logs (they then never fire); an empty list removes them.
   Malformed entries are refused before the role changes the host.
 

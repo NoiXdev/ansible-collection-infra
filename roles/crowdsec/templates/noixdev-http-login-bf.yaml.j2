@@ -2,17 +2,21 @@
 # Failed logins on the paths of crowdsec_http_login_failures, in every HTTP
 # access log CrowdSec reads (Traefik, nginx). IPv4 clients count per address
 # (noixdev-http-login-bf.yaml), IPv6 clients per /64, since a client can
-# change addresses within its /64 at will (noixdev-http-login-bf-ipv6.yaml).
+# change addresses within its /64 at will (noixdev-http-login-bf-ipv6.yaml),
+# except a /64 that holds an allowlisted address.
 {% set crowdsec_login_match %}
 {%- for entry in crowdsec_http_login_failures -%}
 {{ ' || ' if not loop.first }}(evt.Parsed.verb == '{{ entry.method | default('POST') }}' && Split(evt.Meta.http_path, '?')[0] == '{{ entry.path }}' && evt.Meta.http_status in [{{ entry.status | map('string') | map('regex_replace', '^(.*)$', "'\\1'") | join(', ') }}])
 {%- endfor -%}
 {% endset %}
+{# A /64 ban would also block allowlisted IPv6 addresses inside it: a /64 that
+   holds one is never banned (its own addresses are whitelisted anyway). #}
+{% set crowdsec_login_keep = crowdsec_allowlist_all | select('search', ':') | map('regex_replace', '/.*$', '') | list %}
 {% if crowdsec_login_ipv6 | bool %}
 type: leaky
 name: noixdev/http-login-bf-ipv6
 description: "Failed logins (crowdsec_http_login_failures), per IPv6 /64"
-filter: "evt.Meta.log_type == 'http_access-log' && IsIPV6(evt.Meta.source_ip) && ({{ crowdsec_login_match }})"
+filter: "evt.Meta.log_type == 'http_access-log' && IsIPV6(evt.Meta.source_ip) && ({{ crowdsec_login_match }}){% for keep in crowdsec_login_keep %} && !IpInRange('{{ keep }}', IpToRange(evt.Meta.source_ip, '/64')){% endfor %}"
 groupby: 'IpToRange(evt.Meta.source_ip, "/64")'
 capacity: {{ crowdsec_http_login_capacity }}
 leakspeed: "{{ crowdsec_http_login_leakspeed }}"

@@ -72,7 +72,7 @@
 # addresses, not the network's gateway. Python's ipaddress validates the
 # subnet and gives the form Docker reports it in.
 - name: Check the IPv6 subnet of the Traefik network
-  when: traefik_network_ipv6_subnet | length > 0
+  when: traefik_network_ipv6_subnet | default('', true) | length > 0
   block:
     - name: Read the IPv6 subnet
       ansible.builtin.command:
@@ -82,7 +82,8 @@
           - |
             import ipaddress, sys
             n = ipaddress.ip_network(sys.argv[1])
-            assert n.version == 6
+            if n.version != 6:
+                sys.exit(1)
             print(n.compressed)
           - "{{ traefik_network_ipv6_subnet }}"
       register: traefik_ipv6_subnet_read
@@ -128,6 +129,14 @@
           clients, and Traefik would not see their addresses.
         quiet: true
 
+# The compose file gets the subnet in the form Docker reports it in, so the
+# comparison below holds for any spelling of the same network.
+- name: Remember the IPv6 subnet in its canonical form
+  ansible.builtin.set_fact:
+    traefik_ipv6_subnet: >-
+      {{ traefik_ipv6_subnet_read.stdout | trim | lower
+         if traefik_network_ipv6_subnet | default('', true) | length > 0 else '' }}
+
 # Compose cannot change a network that other projects' containers use, and
 # the role must not stop containers it does not own.
 - name: Read the Traefik network
@@ -148,9 +157,9 @@
       {{ 'with the IPv6 subnet ' ~ (traefik_network_current_ipv6 | join(', ')) if traefik_network_current.EnableIPv6 | bool else 'without IPv6' }},
       but traefik_network_ipv6_subnet asks for
       {{ traefik_network_ipv6_wanted | join(', ') if traefik_network_ipv6_wanted else 'none' }}.
-      Stop the compose projects attached to it, remove it with
-      'docker network rm {{ traefik_network }}', rerun this role, then start
-      them again.
+      Take down the compose projects attached to it ('docker compose down';
+      volumes stay), remove it with 'docker network rm {{ traefik_network }}'
+      if it still exists, rerun this role, then bring the projects up again.
     quiet: true
   vars:
     traefik_network_current: "{{ (traefik_network_inspect.stdout | from_json)[0] }}"
@@ -158,7 +167,7 @@
       {{ (traefik_network_current.IPAM.Config | default([], true)) | map(attribute='Subnet')
          | select('search', ':') | map('lower') | list }}
     traefik_network_ipv6_wanted: >-
-      {{ [traefik_ipv6_subnet_read.stdout | trim | lower] if traefik_network_ipv6_subnet | length > 0 else [] }}
+      {{ [traefik_ipv6_subnet] if traefik_ipv6_subnet | length > 0 else [] }}
   when: traefik_network_inspect.rc == 0
 
 - name: Create the Traefik directories

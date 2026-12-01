@@ -69,7 +69,7 @@ networks:
       com.docker.network.driver.mtu: "{{ traefik_mtu }}"
   proxy:
     name: {{ traefik_network }}
-{% if traefik_network_ipv6_subnet %}
+{% if traefik_ipv6_subnet | default('') %}
     enable_ipv6: true
 {% endif %}
     driver_opts:
@@ -78,8 +78,8 @@ networks:
       config:
         - subnet: {{ traefik_network_subnet }}
           ip_range: {{ traefik_network_range }}
-{% if traefik_network_ipv6_subnet %}
-        - subnet: {{ traefik_network_ipv6_subnet }}
+{% if traefik_ipv6_subnet | default('') %}
+        - subnet: {{ traefik_ipv6_subnet }}
 {% endif %}
 {% if traefik_error_pages_enabled and traefik_error_pages_container %}
 

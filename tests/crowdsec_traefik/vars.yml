@@ -5,9 +5,18 @@ traefik_entrypoints:
     port: 80
     as_default: true
 traefik_access_log: true
-traefik_network_ipv6_subnet: fd00:172:31:255::/64
+# A spelling other than Docker's own (fd00:172:31:255::/64): the role must
+# compare the network by its canonical form.
+traefik_network_ipv6_subnet: fd00:0172:0031:0255:0::/64
 
 crowdsec_traefik: true
+crowdsec_http_login_failures:
+  - path: /api/auth
+    status: [422]
+  # 404 also counts here, so failed POSTs to another path that answers 404
+  # show that the path is compared.
+  - path: /api/endpoints
+    status: [404]
 
 portainer_mode: server
 portainer_host: portainer.test

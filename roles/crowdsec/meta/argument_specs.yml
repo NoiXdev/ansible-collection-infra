@@ -82,7 +82,8 @@ argument_specs:
           of status codes) and optionally method (default POST). Default:
           Portainer's POST /api/auth answered 422. The role writes the
           scenarios noixdev/http-login-bf (IPv4, per address) and
-          noixdev/http-login-bf-ipv6 (per /64) to
+          noixdev/http-login-bf-ipv6 (per /64, never a /64 that holds an
+          allowlisted address) to
           /etc/crowdsec/scenarios/ (noixdev-http-login-bf.yaml and
           noixdev-http-login-bf-ipv6.yaml); an empty list
           removes the files.

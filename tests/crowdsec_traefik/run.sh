@@ -39,12 +39,16 @@ host_v4="$v4.10" host_v6="$v6::10"
 attacker_v4="$v4.20" attacker_v6="$v6::20"
 # In another /64 than the attacker.
 bystander_v4="$v4.30" bystander_v6="$v6:1::30"
-traefik_v6_subnet="$(sed -n 's/^traefik_network_ipv6_subnet: *//p' "$here/vars.yml")"
+# In a third /64, next to an allowlisted address (keep_v6).
+neighbour_v4="$v4.40" neighbour_v6="$v6:2::40" keep_v6="$v6:2::99"
+neighbour="$host-neighbour"
+# vars.yml spells it otherwise; Docker shows this form.
+traefik_v6_subnet=fd00:172:31:255::/64
 admin_password="$(sed -n 's/^portainer_admin_password: *//p' "$here/vars.yml")"
 
 cleanup() {
   [ "${KEEP:-0}" = 1 ] && return
-  docker rm -f -v "$host" "$attacker" "$bystander" >/dev/null 2>&1 || true
+  docker rm -f -v "$host" "$attacker" "$bystander" "$neighbour" >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
 }
 # shellcheck source=/dev/null
@@ -91,7 +95,7 @@ refused() {
 # anonymous volumes, which "docker rm -v" removes with the host) and the two
 # client containers.
 start_host() {
-  docker rm -f -v "$host" "$attacker" "$bystander" >/dev/null 2>&1 || true
+  docker rm -f -v "$host" "$attacker" "$bystander" "$neighbour" >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
   docker network create --ipv6 --subnet "$v4.0/24" --subnet "$v6::/56" "$net" >/dev/null
   docker build -q --build-arg "UBUNTU=$ubuntu" -t "noixdev-infra-host:$ubuntu" "$tests/host" >/dev/null
@@ -108,13 +112,13 @@ start_host() {
   hx rm -f /usr/sbin/policy-rc.d
   play "$here/prepare.yml" >"$out/prepare.log" 2>&1 || { cat "$out/prepare.log" >&2; fail "prepare failed"; }
   local c
-  for c in attacker bystander; do
+  for c in attacker bystander neighbour; do
     local name ip4 ip6
-    if [ "$c" = attacker ]; then
-      name="$attacker" ip4="$attacker_v4" ip6="$attacker_v6"
-    else
-      name="$bystander" ip4="$bystander_v4" ip6="$bystander_v6"
-    fi
+    case "$c" in
+      attacker) name="$attacker" ip4="$attacker_v4" ip6="$attacker_v6" ;;
+      bystander) name="$bystander" ip4="$bystander_v4" ip6="$bystander_v6" ;;
+      neighbour) name="$neighbour" ip4="$neighbour_v4" ip6="$neighbour_v6" ;;
+    esac
     docker run -d --name "$name" --network "$net" --ip "$ip4" --ip6 "$ip6" \
       --entrypoint sleep "$curl_image" infinity >/dev/null
   done
@@ -150,7 +154,8 @@ login() {
 }
 
 # fail_logins NAME CLIENT FAMILY [PATH] [EXPECTED]: 7 failed logins, 1.2 s
-# apart, each answered with EXPECTED (default 422). Portainer's own limiter
+# apart, each answered with EXPECTED (default 422); the 7th may also fail to
+# connect (000), since the 6th can already ban the client. Portainer's own limiter
 # allows a burst of 10 logins and then one a second, keyed on the peer, which
 # behind Traefik is Traefik for every client; beyond it every login is
 # answered 403 for an hour.
@@ -158,7 +163,8 @@ fail_logins() {
   local name="$1" client="$2" family="$3" path="${4:-/api/auth}" expected="${5:-422}" i code
   for i in 1 2 3 4 5 6 7; do
     code="$(login "$client" "$family" wrong-password "$path")"
-    [ "$code" = "$expected" ] || fail "$name: failed login $i got $code, not $expected"
+    [ "$code" = "$expected" ] || { [ "$i" = 7 ] && [ "$code" = 000 ]; } \
+      || fail "$name: failed login $i got $code, not $expected"
     sleep 1.2
   done
 }
@@ -208,11 +214,12 @@ test_refusals() {
   refused crowdsec-networks "crowdsec_traefik_networks" crowdsec.yml /etc/crowdsec \
     -e '{"crowdsec_traefik_networks": ["10.0.0.300/8"]}'
   local case entries
-  for case in relative query quote status method nostatus nopath; do
+  for case in relative query quote dquote status method nostatus nopath; do
     case "$case" in
       relative) entries='[{"path": "api/auth", "status": [422]}]' ;;
       query) entries='[{"path": "/api/auth?x=1", "status": [422]}]' ;;
       quote) entries='[{"path": "/api/a'"'"'b", "status": [422]}]' ;;
+      dquote) entries='[{"path": "/api/a\"b", "status": [422]}]' ;;
       status) entries='[{"path": "/api/auth", "status": [42]}]' ;;
       method) entries='[{"path": "/api/auth", "status": [422], "method": "post"}]' ;;
       nostatus) entries='[{"path": "/api/auth", "status": []}]' ;;
@@ -223,8 +230,10 @@ test_refusals() {
   done
   refused crowdsec-capacity "crowdsec_http_login_capacity" crowdsec.yml /etc/crowdsec \
     -e '{"crowdsec_http_login_capacity": 0}'
-  refused crowdsec-leakspeed "crowdsec_http_login_leakspeed" crowdsec.yml /etc/crowdsec \
-    -e '{"crowdsec_http_login_leakspeed": "1 minute"}'
+  for value in "1 minute" 0s; do
+    refused "crowdsec-leakspeed-${value// /-}" "crowdsec_http_login_leakspeed" crowdsec.yml /etc/crowdsec \
+      -e "{\"crowdsec_http_login_leakspeed\": \"$value\"}"
+  done
   refused traefik-v6-prefix "traefik_network_ipv6_subnet" traefik.yml /opt/traefik \
     -e traefik_network_ipv6_subnet=fd00::/129
   refused traefik-v6-ipv4 "traefik_network_ipv6_subnet" traefik.yml /opt/traefik \
@@ -244,7 +253,7 @@ test_refusals() {
 test_ban() {
   echo "== ban: real client addresses reach Traefik"
   start_host
-  converge ban
+  converge ban -e "{\"crowdsec_allowlist\": [\"$keep_v6\"]}"
   [ "$(hx docker network inspect -f '{{.EnableIPv6}}' proxy)" = true ] || fail "the network proxy has no IPv6"
   hx docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' proxy | grep -qF "$traefik_v6_subnet" \
     || fail "the network proxy lacks the subnet $traefik_v6_subnet"
@@ -267,10 +276,12 @@ test_ban() {
     hx cscli scenarios list -o json | grep -qF "\"$scenario\"" || fail "the scenario $scenario is not loaded"
   done
 
-  # Not counted: failed POSTs to a path that is not listed, and failed logins
-  # that reach Traefik through Docker's userland proxy (logged as the
-  # network's gateway).
+  # Not counted: failed POSTs to a path that is not listed (404 is listed for
+  # another path in vars.yml), failed logins that reach Traefik through
+  # Docker's userland proxy (logged as the network's gateway), and failed
+  # logins from a /64 that holds an allowlisted address.
   fail_logins other-path "$bystander" 4 /api/other 404
+  fail_logins neighbour-v6 "$neighbour" 6
   fail_logins loopback-v4 host 4
   fail_logins loopback-v6 host 6
 
@@ -293,12 +304,12 @@ test_ban() {
   echo "   the bystander still logs in over IPv4 and IPv6"
 
   # Exactly the attacker's two decisions: none for the bystander, the
-  # Traefik network, its gateway or loopback.
+  # neighbour, the Traefik network, its gateway or loopback.
   local want got
   want="$(printf '%s\n' "Ip $attacker_v4 noixdev/http-login-bf" "Range $v6::/64 noixdev/http-login-bf-ipv6" | sort)"
   got="$(decisions | sort)"
   [ "$got" = "$want" ] || { echo "$got" >&2; fail "unexpected ban decisions (above)"; }
-  echo "   no decision for the bystander, the Traefik network or loopback"
+  echo "   no decision for the bystander, the neighbour, the Traefik network or loopback"
 }
 
 # All groups by default; NOIXDEV_INFRA_CROWDSEC_TRAEFIK_TESTS="ban" runs only it.

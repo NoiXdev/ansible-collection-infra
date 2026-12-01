@@ -64,10 +64,10 @@
   ansible.builtin.assert:
     that:
       - crowdsec_http_login_capacity | string is match('^[1-9][0-9]*$')
-      - crowdsec_http_login_leakspeed | string is match('^[0-9]+(ms|s|m|h)$')
+      - crowdsec_http_login_leakspeed | string is match('^[1-9][0-9]*(ms|s|m|h)$')
     fail_msg: >-
       crowdsec_http_login_capacity must be a whole number of at least 1 and
-      crowdsec_http_login_leakspeed a duration such as 1m or 30s.
+      crowdsec_http_login_leakspeed a duration above zero such as 1m or 30s.
     quiet: true
 
 # The traefik role's default (false) is not visible here; only a value set in
