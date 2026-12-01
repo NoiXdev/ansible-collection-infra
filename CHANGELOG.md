@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.0 — 2026-12-01
+
 - `portainer`: `portainer_traefik_middlewares` (default `[]`) attaches Traefik middlewares to the
   UI route, joined into the router's `middlewares` label, such as `anubis@file` to put Anubis in
   front of Portainer. Server only, with `portainer_host`: set on an agent or without
