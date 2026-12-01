@@ -23,6 +23,17 @@
         portainer_traefik_middlewares: [""]
       dict:
         portainer_traefik_middlewares: [{a: b}]
+      emptydict:
+        portainer_traefik_middlewares: [{}]
+      nested:
+        portainer_traefik_middlewares: [["x@file"]]
+      "null":
+        portainer_traefik_middlewares: [null]
+      quote:
+        portainer_traefik_middlewares: ['a"b@file']
+      # A bare string (brackets forgotten) must not be split into characters.
+      string:
+        portainer_traefik_middlewares: anubis@file
   tasks:
     - name: Run the role with the case's settings
       ansible.builtin.include_role:

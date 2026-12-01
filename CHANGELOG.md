@@ -4,9 +4,11 @@
 
 - `portainer`: `portainer_traefik_middlewares` (default `[]`) attaches Traefik middlewares to the
   UI route, joined into the router's `middlewares` label, such as `anubis@file` to put Anubis in
-  front of Portainer. Server only, with `portainer_host`; an entry that is empty or holds a comma
-  or whitespace is refused before the role changes the host. Portainer answers 401 when a session
-  ends, so put Anubis in front of it in redirect mode (`anubis_public_url`).
+  front of Portainer. Server only, with `portainer_host`: set on an agent or without
+  `portainer_host`, the role stops. A value that is not a list, or an entry that is not a
+  middleware name (letters, digits, `.`, `-`, `_`, one optional `@provider`), is refused before the
+  role changes the host. Portainer answers 401 when a session ends, so put Anubis in front of it
+  in redirect mode (`anubis_public_url`).
 
 ## 0.8.0 — 2026-11-29
 

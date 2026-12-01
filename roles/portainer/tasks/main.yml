@@ -41,11 +41,20 @@
     that:
       - portainer_mode == 'server'
       - portainer_host | length > 0
-      - portainer_traefik_middlewares | select('match', '^[^,\\s]+\\Z') | list | length == portainer_traefik_middlewares | length
+      # A bare string would be walked character by character, and the
+      # argument spec converts any entry to a string; check both here.
+      - portainer_traefik_middlewares is sequence
+      - portainer_traefik_middlewares is not string
+      - portainer_traefik_middlewares is not mapping
+      - >-
+        portainer_traefik_middlewares | select('string')
+        | select('match', '^[A-Za-z0-9][A-Za-z0-9._-]*(@[A-Za-z0-9._-]+)?\\Z') | list | length
+        == portainer_traefik_middlewares | length
     fail_msg: >-
       portainer_traefik_middlewares needs portainer_mode server and a
-      portainer_host, and each entry must be a middleware name without
-      commas or whitespace, such as anubis@file.
+      portainer_host, and must be a list in which each entry must be a
+      middleware name: letters, digits, dots, dashes and underscores, with
+      one optional @provider, such as anubis@file.
     quiet: true
   when: portainer_traefik_middlewares | length > 0
 
