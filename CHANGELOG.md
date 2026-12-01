@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `portainer`: `portainer_traefik_middlewares` (default `[]`) attaches Traefik middlewares to the
+  UI route, joined into the router's `middlewares` label, such as `anubis@file` to put Anubis in
+  front of Portainer. Server only, with `portainer_host`; an entry that is empty or holds a comma
+  or whitespace is refused before the role changes the host. Portainer answers 401 when a session
+  ends, so put Anubis in front of it in redirect mode (`anubis_public_url`).
+
 ## 0.8.0 — 2026-11-29
 
 - `listmonk`: `listmonk_db_password_old` defaults to empty, which means the old role's password

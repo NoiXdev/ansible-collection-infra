@@ -21,7 +21,7 @@ are on the documentation site.
 | `docker` | Docker CE with the compose plugin and a managed `daemon.json` |
 | `tailscale` | Tailscale node, optionally a subnet router |
 | `traefik` | Standalone Traefik with DNS-01 certificates (optionally an HTTP-01 resolver next to them), a Docker socket proxy and optional error pages |
-| `portainer` | Portainer server or agent; an agent can register itself as an environment on a server through its API (`portainer_agent_register_url`, `portainer_agent_register_api_token`, see the role's argument specs) |
+| `portainer` | Portainer server or agent; an agent can register itself as an environment on a server through its API (`portainer_agent_register_url`, `portainer_agent_register_api_token`, see the role's argument specs); Traefik middlewares on the server's UI route (`portainer_traefik_middlewares`) |
 | `dashy` | Dashy start page from configuration, behind Traefik |
 | `watchtower` | Watchtower that updates containers which opt in by label, on a schedule |
 | `teamspeak` | A TeamSpeak 3 or 6 voice server, with updates, snapshots and the import of an existing one |
