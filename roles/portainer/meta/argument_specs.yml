@@ -45,6 +45,29 @@ argument_specs:
         description: >-
           Server only, with portainer_host. Traefik middlewares for the route, such as
           anubis@file; joined with commas into the router's middlewares label.
+      portainer_login_limit:
+        type: bool
+        description: >-
+          Server only, with portainer_host. Limit logins in Traefik, per client and in
+          total, so that Portainer's own limiter does not lock everyone out for an hour.
+      portainer_login_client_burst:
+        type: int
+        description: >-
+          Logins one client (an IPv4 address or an IPv6 /64) can make at once;
+          smaller than portainer_login_total_burst.
+      portainer_login_client_interval:
+        type: int
+        description: >-
+          Seconds until a client gets one more login; larger than
+          portainer_login_client_burst times portainer_login_total_interval.
+      portainer_login_total_burst:
+        type: int
+        description: >-
+          Logins all clients together can make at once; at most 8 and at most
+          portainer_login_total_interval.
+      portainer_login_total_interval:
+        type: int
+        description: Seconds until all clients together get one more login.
       portainer_bind:
         type: list
         elements: str

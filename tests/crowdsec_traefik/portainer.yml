@@ -1,0 +1,7 @@
+---
+# The portainer role alone, for its refusals and to turn its login limit off.
+- name: Portainer
+  hosts: all
+  vars_files: [vars.yml]
+  roles:
+    - noixdev.infra.portainer

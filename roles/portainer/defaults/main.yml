@@ -21,6 +21,22 @@ portainer_traefik_entrypoint: ""
 # Server only, with portainer_host: Traefik middlewares of the UI route, such
 # as anubis@file, joined with commas into the router's middlewares label.
 portainer_traefik_middlewares: []
+
+# Server only, with portainer_host: limit logins in Traefik, per client and in
+# total. Portainer's own limiter (a burst of 10 logins, then one a second, else
+# 403 for an hour) sees Traefik's address for every client, so without these
+# limits one client can lock everyone out.
+portainer_login_limit: true
+# One client (an IPv4 address or an IPv6 /64): this many logins at once, then
+# one per interval (seconds).
+portainer_login_client_burst: 3
+portainer_login_client_interval: 30
+# All clients together. Traefik forgets a count once no login came for about
+# the interval, so up to burst logins per interval get through: that must stay
+# below Portainer's one a second.
+portainer_login_total_burst: 4
+portainer_login_total_interval: 5
+
 # server: also publish the UI (9443) on these addresses; empty publishes nothing
 portainer_bind: []
 

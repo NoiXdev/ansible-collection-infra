@@ -11,11 +11,17 @@
 #             per /64) while another client, failed POSTs to other paths and
 #             clients that reach Traefik through Docker's userland proxy
 #             (loopback, logged as the network's gateway) are never banned.
+#             With the portainer role's login limit off, as it needs 7 logins
+#             in a row.
+#   login_limit  the portainer role's login limit (portainer_login_limit): one
+#             client is limited while another logs in, all clients together
+#             never trigger Portainer's own ban (403 for an hour), spellings
+#             of the path or host do not get around it, CrowdSec still bans.
 # Every successful converge is repeated and must change nothing.
 #
 # CROWDSEC_TRAEFIK_UBUNTU selects the release (default 24.04);
 # NOIXDEV_INFRA_CROWDSEC_TRAEFIK_TESTS the scenario groups (default all of
-# "refusals ban").
+# "refusals ban login_limit").
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -37,6 +43,8 @@ case "$ubuntu" in
 esac
 host_v4="$v4.10" host_v6="$v6::10"
 attacker_v4="$v4.20" attacker_v6="$v6::20"
+# A second address of the attacker, in its /64.
+attacker_alt_v6="$v6::21"
 # In another /64 than the attacker.
 bystander_v4="$v4.30" bystander_v6="$v6:1::30"
 # In a third /64, next to an allowlisted address (keep_v6).
@@ -119,7 +127,7 @@ start_host() {
       bystander) name="$bystander" ip4="$bystander_v4" ip6="$bystander_v6" ;;
       neighbour) name="$neighbour" ip4="$neighbour_v4" ip6="$neighbour_v6" ;;
     esac
-    docker run -d --name "$name" --network "$net" --ip "$ip4" --ip6 "$ip6" \
+    docker run -d --name "$name" --cap-add NET_ADMIN --network "$net" --ip "$ip4" --ip6 "$ip6" \
       --entrypoint sleep "$curl_image" infinity >/dev/null
   done
 }
@@ -137,20 +145,21 @@ get() {
 # login CLIENT FAMILY PASSWORD [PATH]: the status of a Portainer login (POST
 # PATH, default /api/auth) as admin from CLIENT over FAMILY; CLIENT "host"
 # sends it from inside the host to 127.0.0.1 or [::1], through Docker's
-# userland proxy.
+# userland proxy. Further arguments go to curl; the path is sent as it is.
 login() {
   local client="$1" family="$2" password="$3" path="${4:-/api/auth}" addr
+  shift $(($# < 4 ? $# : 4))
   local body="{\"username\":\"admin\",\"password\":\"$password\"}"
   if [ "$client" = host ]; then
     if [ "$family" = 6 ]; then addr="[::1]"; else addr=127.0.0.1; fi
     hx curl -s -o /dev/null -w '%{http_code}' --max-time 5 --resolve "portainer.test:80:$addr" \
-      -H 'Content-Type: application/json' -d "$body" "http://portainer.test$path" || true
+      --path-as-is -H 'Content-Type: application/json' -d "$body" "$@" "http://portainer.test$path" || true
     return
   fi
   if [ "$family" = 6 ]; then addr="[$host_v6]"; else addr="$host_v4"; fi
   docker exec "$client" curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
-    --resolve "portainer.test:80:$addr" -H 'Content-Type: application/json' -d "$body" \
-    "http://portainer.test$path" || true
+    --resolve "portainer.test:80:$addr" --path-as-is -H 'Content-Type: application/json' -d "$body" \
+    "$@" "http://portainer.test$path" || true
 }
 
 # fail_logins NAME CLIENT FAMILY [PATH] [EXPECTED]: 7 failed logins, 1.2 s
@@ -248,12 +257,26 @@ test_refusals() {
   refused traefik-v6-dropped "docker network rm proxy" traefik.yml /opt/traefik \
     -e traefik_network_ipv6_subnet=
   hx docker network rm proxy >/dev/null
+
+  local settings
+  for case in total-burst total-rate client-burst client-rate zero negative text; do
+    case "$case" in
+      total-burst) settings='"portainer_login_total_burst": 9, "portainer_login_total_interval": 10' ;;
+      total-rate) settings='"portainer_login_total_burst": 4, "portainer_login_total_interval": 3' ;;
+      client-burst) settings='"portainer_login_client_burst": 4' ;;
+      client-rate) settings='"portainer_login_client_interval": 15' ;;
+      zero) settings='"portainer_login_client_burst": 0' ;;
+      negative) settings='"portainer_login_client_burst": -1' ;;
+      text) settings='"portainer_login_total_interval": "5s"' ;;
+    esac
+    refused "portainer-login-$case" "portainer_login_" portainer.yml /opt/portainer -e "{$settings}"
+  done
 }
 
 test_ban() {
   echo "== ban: real client addresses reach Traefik"
   start_host
-  converge ban -e "{\"crowdsec_allowlist\": [\"$keep_v6\"]}"
+  converge ban -e "{\"crowdsec_allowlist\": [\"$keep_v6\"], \"portainer_login_limit\": false}"
   [ "$(hx docker network inspect -f '{{.EnableIPv6}}' proxy)" = true ] || fail "the network proxy has no IPv6"
   hx docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' proxy | grep -qF "$traefik_v6_subnet" \
     || fail "the network proxy lacks the subnet $traefik_v6_subnet"
@@ -312,12 +335,119 @@ test_ban() {
   echo "   no decision for the bystander, the neighbour, the Traefik network or loopback"
 }
 
+# expect_login NAME EXPECTED LOGIN-ARGS...: one login answered with EXPECTED.
+expect_login() {
+  local name="$1" expected="$2" code
+  shift 2
+  code="$(login "$@")"
+  [ "$code" = "$expected" ] || fail "$name: the login got $code, not $expected"
+}
+
+test_login_limit() {
+  echo "== login_limit: all clients together stay below Portainer's own limit"
+  start_host
+  converge login-limit
+  local i code family client path
+
+  # 18 logins at once from 6 sources, each within its own limit. Portainer
+  # alone would answer the 11th with 403 and every login after it for an hour.
+  # The spellings of the host and the limit's header must not split the count.
+  local variant=0 burst="$out/login-burst" pids=()
+  rm -rf "$burst" && mkdir -p "$burst"
+  for i in 1 2 3; do
+    for client in "$bystander" "$neighbour" host; do
+      for family in 4 6; do
+        variant=$((variant + 1))
+        case $((variant % 3)) in
+          0) login "$client" "$family" wrong-password /api/auth -H 'Host: PORTAINER.test' >"$burst/$variant" & ;;
+          1) login "$client" "$family" wrong-password /api/auth -H 'Host: portainer.test:80' >"$burst/$variant" & ;;
+          2) login "$client" "$family" wrong-password /api/auth -H "X-Portainer-Login-Limit: $variant" >"$burst/$variant" & ;;
+        esac
+        pids+=("$!")
+      done
+    done
+  done
+  wait "${pids[@]}"
+  local through=0 limited=0
+  for i in "$burst"/*; do
+    code="$(cat "$i")"
+    case "$code" in
+      422) through=$((through + 1)) ;;
+      429) limited=$((limited + 1)) ;;
+      *) fail "a login of the burst got $code, not 422 or 429" ;;
+    esac
+  done
+  # Burst 4, and one more for every 5 s the 18 logins take.
+  if [ "$through" -lt 4 ] || [ "$through" -gt 6 ]; then
+    fail "$through logins of the burst reached Portainer, not 4 to 6 ($limited limited)"
+  fi
+  echo "   $through of 18 logins reached Portainer, none got 403"
+  sleep 32
+
+  echo "== login_limit: one client is limited, another logs in"
+  for i in 1 2 3; do expect_login "attacker-v4 $i" 422 "$attacker" 4 wrong-password; done
+  expect_login "attacker-v4 4" 429 "$attacker" 4 wrong-password
+  expect_login "attacker-v4, correct password" 429 "$attacker" 4 "$admin_password"
+  expect_login bystander-v4 200 "$bystander" 4 "$admin_password"
+  code="$(get "$attacker" 4)"
+  [ "$code" = 200 ] || fail "the limited client got $code for the UI, not 200"
+  for i in 1 2 3 4 5; do
+    code="$(login "$attacker" 4 x /api/auth/logout)"
+    [ "$code" != 429 ] || fail "logout is limited"
+  done
+  # The limited client gets no further with another spelling of the path.
+  for path in /api%2Fauth /api%2fauth /%61pi/auth /api/%61uth /api/./auth /api/x/../auth /api/auth/ \
+    /api/auth/oauth/validate /api%2Fauth/oauth/validate /api/auth%2Foauth%2Fvalidate \
+    /api/auth/logout/../../auth /api/auth%2Flogout; do
+    expect_login "attacker-v4 $path" 429 "$attacker" 4 wrong-password "$path"
+  done
+  for path in //api/auth /api//auth /API/auth; do
+    code="$(login "$attacker" 4 wrong-password "$path")"
+    case "$code" in
+      200 | 403 | 422) fail "$path got $code: it reached Portainer's login past the limit" ;;
+    esac
+  done
+  echo "   the limited client keeps the UI and logout, no spelling of the path gets past the limit"
+
+  echo "== login_limit: an IPv6 client is limited per /64"
+  docker exec -u 0 "$attacker" ip -6 addr add "$attacker_alt_v6/56" dev eth0
+  sleep 25
+  expect_login "attacker-v6 1" 422 "$attacker" 6 wrong-password
+  expect_login "attacker-v6 2" 422 "$attacker" 6 wrong-password
+  expect_login "attacker-v6 3, second address" 422 "$attacker" 6 wrong-password /api/auth --interface "$attacker_alt_v6"
+  expect_login "attacker-v6 4, second address" 429 "$attacker" 6 wrong-password /api/auth --interface "$attacker_alt_v6"
+  expect_login bystander-v6 200 "$bystander" 6 "$admin_password"
+
+  echo "== login_limit: CrowdSec still bans"
+  sleep 32
+  for i in 1 2 3; do
+    code="$(login "$attacker" 4 wrong-password)"
+    [ "$code" = 422 ] || [ "$code" = 000 ] || fail "attacker-v4 again $i: got $code, not 422"
+  done
+  wait_decision Ip "$attacker_v4" noixdev/http-login-bf
+  wait_blocked "$attacker" 4
+  [ "$(decisions)" = "Ip $attacker_v4 noixdev/http-login-bf" ] || { decisions >&2; fail "unexpected ban decisions (above)"; }
+  echo "   $attacker_v4 banned, nobody else"
+
+  echo "== login_limit: off"
+  play "$here/portainer.yml" -e '{"portainer_login_limit": false}' >"$out/login-limit-off.log" 2>&1 \
+    || { cat "$out/login-limit-off.log" >&2; fail "portainer without the login limit failed"; }
+  ! hx grep -q 'portainer-login' /opt/portainer/compose.yaml || fail "the login router is still in the compose file"
+  for i in $(seq 1 60); do
+    [ "$(get "$bystander" 4)" != 200 ] || break
+    sleep 1
+  done
+  for i in 1 2 3 4 5 6; do expect_login "no limit $i" 422 host 4 wrong-password; done
+  # And the spelling the rule has to catch does reach Portainer's login.
+  expect_login "no limit, /api%2Fauth" 422 host 4 wrong-password /api%2Fauth
+}
+
 # All groups by default; NOIXDEV_INFRA_CROWDSEC_TRAEFIK_TESTS="ban" runs only it.
-scenarios="${NOIXDEV_INFRA_CROWDSEC_TRAEFIK_TESTS:-refusals ban}"
+scenarios="${NOIXDEV_INFRA_CROWDSEC_TRAEFIK_TESTS:-refusals ban login_limit}"
 for s in $scenarios; do
   case "$s" in
-    refusals | ban) "test_$s" ;;
-    *) fail "unknown scenario group $s (refusals ban)" ;;
+    refusals | ban | login_limit) "test_$s" ;;
+    *) fail "unknown scenario group $s (refusals ban login_limit)" ;;
   esac
 done
 echo "== all crowdsec_traefik tests passed on ubuntu $ubuntu"

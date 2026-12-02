@@ -58,6 +58,29 @@
     quiet: true
   when: portainer_traefik_middlewares | length > 0
 
+# Portainer bans after a burst of 10 and one login a second; one client must not
+# use up the total, or it could keep everyone else out.
+- name: Check the login limit
+  ansible.builtin.assert:
+    that:
+      - portainer_login_client_burst | int >= 1
+      - portainer_login_total_burst | int <= 8
+      - portainer_login_total_burst | int <= portainer_login_total_interval | int
+      - portainer_login_client_burst | int < portainer_login_total_burst | int
+      - >-
+        (portainer_login_client_burst | int) * (portainer_login_total_interval | int)
+        < portainer_login_client_interval | int
+    fail_msg: >-
+      portainer_login_client_burst must be at least 1 and smaller than
+      portainer_login_total_burst; portainer_login_total_burst at most 8 and at
+      most portainer_login_total_interval; portainer_login_client_burst times
+      portainer_login_total_interval smaller than portainer_login_client_interval.
+    quiet: true
+  when:
+    - portainer_mode == 'server'
+    - portainer_host | length > 0
+    - portainer_login_limit | bool
+
 - name: Create the Portainer directory
   ansible.builtin.file:
     path: "{{ portainer_dir }}"
