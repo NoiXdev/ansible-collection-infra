@@ -3,6 +3,11 @@
 # applies on its next start): the compose file is written, the stack brought
 # to it, and n8n checked.
 
+# Before the compose file: a failed pull changes nothing.
+- name: Get the image of the task runners
+  ansible.builtin.include_tasks: runners_image.yml
+  when: n8n_runners | bool
+
 - name: Write the compose file
   ansible.builtin.copy:
     dest: "{{ n8n_compose_file }}"

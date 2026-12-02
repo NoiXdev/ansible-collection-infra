@@ -37,6 +37,16 @@
 #             fails on a stopped worker; two workers, then back to normal mode (no Valkey,
 #             no workers), then queue mode again, each a reconfigure that
 #             keeps the workflow active and its webhook answering
+#   runners   queue mode with one worker and external task runners
+#             (n8n_runners): a sidecar per n8n service, on the compose network
+#             only and healthy; Code nodes in Python and in JavaScript behind
+#             production webhooks return values computed there, run on the
+#             worker, with no line of a runner that failed to start and the
+#             token in no log; a second worker brings its runners, going back
+#             removes them; runners off and on again, and a new token, each a
+#             reconfigure that keeps the workflows active (without runners
+#             Python fails); a runners image that cannot be pulled fails the
+#             reconfigure before any change
 #   update    an update from the last 2.46 release with the webhook workflow:
 #             a new n8n_db_password with it refused before any change; a
 #             backup (a dump read back in full, a copy of the n8n home, the
@@ -47,12 +57,15 @@
 #             the key (with the right key or another), until it is written
 #             again as the refusal says
 #   queue_update
-#             in queue mode with a worker: a failed update (the main
+#             in queue mode with a worker and task runners: an update whose
+#             runners image cannot be pulled fails with nothing stopped; a
+#             failed update (the main
 #             instance never healthy, so no worker of the new version
 #             starts) rolled back with the worker back on the old release,
-#             the workflow active and its webhook run on the worker; then the
-#             update, with the worker on the new release, started only once
-#             the main instance was ready, and the webhook run on it
+#             the workflow active and its webhook run on the worker, the
+#             runners on the old release too; then the update, with the worker
+#             and the runners on the new release, started only once the main
+#             instance was ready, and the webhook and Python run on them
 #   failed_update
 #             an update to an image that exits at once: rolled back with the
 #             workflow, the marker that names the failed version and blocks
@@ -147,6 +160,12 @@ rotated_db_password='test-db-ro$tated-pass-0'
 # Another encryption key than the installation's, which the update scenario
 # must refuse.
 changed_key='test-encryption-key-$changed-00000000'
+# The token of the task runners (with a $ that compose and a shell must not
+# expand), the one the runners scenario rotates to, and one that is too short.
+runners_token='test-runners-to$ken-0000000000000000000'
+rotated_runners_token='test-runners-ro$tated-00000000000000000'
+short_runners_token='test-runners-sho$rt-00000000000'
+runners_on=(-e '{"n8n_runners": true}' -e "n8n_runners_auth_token=$runners_token")
 # The test secrets, which no run's output may hold; the install adds the
 # owner's password hash.
 secrets=(
@@ -156,12 +175,17 @@ secrets=(
   "$rotated_owner_password"
   "$rotated_db_password"
   "$changed_key"
+  "$runners_token"
+  "$rotated_runners_token"
+  "$short_runners_token"
 )
 # The update tests: the release they install first (the last 2.46 release)
 # and an image that exits at once, tagged as an n8n release of a test image.
 old_version=2.46.7
 busybox=busybox:1.37.0
 old_images=("$(value_of "$defaults" n8n_image):$old_version" "$busybox")
+# The task runners' images, loaded only by the scenarios that use them.
+runners_image="$(value_of "$defaults" n8n_runners_image)"
 backups="$dir/data/backups"
 marker="$dir/update-failed"
 # The marker of an update in progress and its copy of the compose file.
@@ -576,6 +600,26 @@ test_refusals() {
   # The stop grace period is derived from it.
   role_fails shutdown-timeout -e '{"n8n_env": {"N8N_GRACEFUL_SHUTDOWN_TIMEOUT": "soon"}}'
   expect_in_log shutdown-timeout "n8n_env N8N_GRACEFUL_SHUTDOWN_TIMEOUT must be a whole number of seconds"
+  # External task runners: the token, the keys the role sets itself.
+  role_fails runners-no-token -e '{"n8n_runners": true}'
+  expect_in_log runners-no-token "n8n_runners_auth_token is required"
+  role_fails runners-short-token -vvv -e '{"n8n_runners": true}' -e "n8n_runners_auth_token=$short_runners_token"
+  expect_in_log runners-short-token "n8n_runners_auth_token must be at least 32 characters"
+  expect_no_secrets runners-short-token
+  for name in N8N_RUNNERS_AUTH_TOKEN N8N_RUNNERS_LAUNCHER_HEALTH_CHECK_PORT N8N_RUNNERS_TASK_BROKER_URI; do
+    role_fails "runners-env-$name" "${runners_on[@]}" -e "{\"n8n_runners_env\": {\"$name\": \"x\"}}"
+    expect_in_log "runners-env-$name" "n8n_runners_env keys must be environment variable names"
+    expect_in_log "runners-env-$name" "the role sets these itself: $name"
+  done
+  for name in N8N_RUNNERS_AUTH_TOKEN N8N_RUNNERS_BROKER_LISTEN_ADDRESS N8N_RUNNERS_BROKER_PORT N8N_RUNNERS_MODE; do
+    role_fails "runners-n8n-env-$name" "${runners_on[@]}" -e "{\"n8n_env\": {\"$name\": \"x\"}}"
+    expect_in_log "runners-n8n-env-$name" "the role sets these itself: $name"
+  done
+  role_fails runners-env-key "${runners_on[@]}" -e '{"n8n_runners_env": {"lower": "x"}}'
+  expect_in_log runners-env-key "n8n_runners_env keys must be environment variable names"
+  role_fails runners-env-null "${runners_on[@]}" -e '{"n8n_runners_env": {"NOIX_EMPTY": null}}'
+  expect_in_log runners-env-null "n8n_runners_env has no value for NOIX_EMPTY"
+  expect_unchanged runners-env-null
   # Before 2.17.0 n8n does not take the owner from the environment.
   role_fails v2-16 -e n8n_version=2.16.0
   expect_in_log v2-16 "n8n_version 2.16.0"
@@ -806,6 +850,106 @@ test_queue() {
   expect_ran_on_worker worker-1
 }
 
+# Calls the webhook of a Code node workflow (verify.yml) and fails unless it
+# answers the sum the node computed; with workers, unless one of them ran it:
+# expect_code <noix-python|noix-js> [worker service...].
+expect_code() {
+  local path="$1" answer
+  shift
+  # n8n registers the webhook within seconds of the activation.
+  for _ in $(seq 15); do
+    answer="$(request "/webhook/$path" -X POST)"
+    [ "${answer##*$'\n'}" = 404 ] || break
+    sleep 2
+  done
+  { [ "${answer##*$'\n'}" = 200 ] && [[ "${answer%$'\n'*}" == *'"sum":45'* ]]; } \
+    || fail "/webhook/$path answered ${answer##*$'\n'}: $(printf '%s' "${answer%$'\n'*}" | head -c 300) ($(last_execution_error))"
+  [ "$#" = 0 ] || expect_last_execution_on_worker "$@"
+}
+# Fails when a log of these services holds the token or a runner that could
+# not start: expect_runner_logs <service...>.
+expect_runner_logs() {
+  local service log
+  for service in "$@"; do
+    log="$(logs "$service")"
+    [ -n "$log" ] || fail "$service has no log"
+    if grep -qF "Failed to start Python task runner" <<<"$log"; then fail "$service could not start the Python task runner"; fi
+    if grep -qF -e "$runners_token" -e "$rotated_runners_token" <<<"$log"; then fail "the log of $service holds the runners' token"; fi
+  done
+}
+
+test_runners() {
+  local queue=(-e n8n_workers=1) two=(-e n8n_workers=2) rotated
+  rotated=(-e '{"n8n_runners": true}' -e "n8n_runners_auth_token=$rotated_runners_token")
+  echo "== external task runners must run Python and JavaScript Code nodes on the worker"
+  new_host
+  load_images
+  load_set "$runners_image:$version"
+  converge -vvv "${queue[@]}" "${runners_on[@]}" -e '{"n8n_runners_env": {"GENERIC_TIMEZONE": "Etc/UTC", "N8N_RUNNERS_TASK_TIMEOUT": 90}}'
+  expect_no_secrets converge
+  note_owner_hash
+  expect_no_secrets converge
+  expect_idempotent "${queue[@]}" "${runners_on[@]}" -e '{"n8n_runners_env": {"GENERIC_TIMEZONE": "Etc/UTC", "N8N_RUNNERS_TASK_TIMEOUT": 90}}'
+  expect_services db n8n redis worker-1 runners runners-worker-1
+  play "$here/verify.yml" "${queue[@]}" "${runners_on[@]}"
+  hx sh -c "cd $dir && docker compose exec -T runners printenv N8N_RUNNERS_TASK_TIMEOUT" | grep -qx 90 \
+    || fail "n8n_runners_env did not reach the runners"
+  expect_code noix-python worker-1
+  expect_code noix-js worker-1
+  expect_runner_logs n8n worker-1 runners runners-worker-1
+
+  echo "== a runners image that cannot be pulled must fail the reconfigure before any change"
+  note_untouched
+  play_fails runners-pull "$here/converge.yml" -v "${queue[@]}" "${runners_on[@]}" -e n8n_runners_image=test.invalid/runners
+  expect_in_log runners-pull "Pull the task runners $version"
+  expect_no_secrets runners-pull
+  expect_untouched runners-pull
+
+  echo "== a second worker must bring its runners, and going back remove them"
+  converge -v "${two[@]}" "${runners_on[@]}"
+  expect_no_secrets converge
+  grep -q "reconfigure.yml" "$out/converge.log" || fail "the second worker was not a reconfigure"
+  expect_services db n8n redis worker-1 worker-2 runners runners-worker-1 runners-worker-2
+  expect_idempotent "${two[@]}" "${runners_on[@]}"
+  wait_healthy
+  expect_code noix-python worker-1 worker-2
+  converge -v "${queue[@]}" "${runners_on[@]}"
+  expect_services db n8n redis worker-1 runners runners-worker-1
+
+  echo "== a run without changes must fail on stopped runners and start nothing"
+  hx sh -c "cd $dir && docker compose stop runners-worker-1" >/dev/null 2>&1
+  play_fails runners-stopped "$here/converge.yml" "${queue[@]}" "${runners_on[@]}"
+  expect_in_log runners-stopped "the services runners-worker-1 are not running"
+  expect_unchanged runners-stopped
+  hx sh -c "cd $dir && docker compose start runners-worker-1" >/dev/null 2>&1
+
+  echo "== without the runners Python must fail and everything else run"
+  converge -v "${queue[@]}"
+  expect_no_secrets converge
+  grep -q "reconfigure.yml" "$out/converge.log" || fail "runners off was not a reconfigure"
+  expect_services db n8n redis worker-1
+  expect_idempotent "${queue[@]}"
+  wait_healthy
+  expect_workflow_active
+  expect_ran_on_worker worker-1
+  [[ "$(request /webhook/noix-python -X POST)" != *'"sum":45'* ]] || fail "Python ran without the task runners"
+
+  echo "== the runners again, then with a new token"
+  converge -v "${queue[@]}" "${runners_on[@]}"
+  expect_no_secrets converge
+  grep -q "reconfigure.yml" "$out/converge.log" || fail "runners on was not a reconfigure"
+  wait_healthy
+  expect_code noix-python worker-1
+  converge -v "${queue[@]}" "${rotated[@]}"
+  expect_no_secrets converge
+  grep -q "reconfigure.yml" "$out/converge.log" || fail "the new token was not a reconfigure"
+  expect_idempotent "${queue[@]}" "${rotated[@]}"
+  wait_healthy
+  expect_code noix-python worker-1
+  expect_code noix-js worker-1
+  expect_runner_logs n8n worker-1 runners runners-worker-1
+}
+
 test_update() {
   echo "== an update must take a dump and a copy of the home and prune the oldest backups"
   new_host
@@ -901,23 +1045,41 @@ test_queue_update() {
   new_host
   load_images
   load_set "${old_images[@]}"
-  converge -e "n8n_version=$old_version" -e n8n_workers=1
+  load_set "$runners_image:$old_version" "$runners_image:$version"
+  local queue=(-e n8n_workers=1 "${runners_on[@]}") service
+  converge -e "n8n_version=$old_version" "${queue[@]}"
   expect_worker_after_main worker-1
-  play "$here/verify.yml" -e n8n_workers=1
+  play "$here/verify.yml" "${queue[@]}"
   expect_ran_on_worker worker-1
-  failed_update update-failed-queue -v -e n8n_workers=1
+  expect_code noix-python worker-1
+  note_untouched
+  play_fails update-runners-pull "$here/converge.yml" -v "${queue[@]}" -e n8n_runners_image=test.invalid/runners
+  expect_in_log update-runners-pull "failed before anything changed"
+  expect_no_secrets update-runners-pull
+  [ "$(hx sha256sum "$dir/compose.yaml")" = "$compose_before" ] || fail "the failed pull changed the compose file"
+  [ "$(containers)" = "$containers_before" ] || fail "the failed pull recreated containers"
+  expect_no_progress "after the failed pull"
+  failed_update update-failed-queue -v "${queue[@]}"
+  for service in runners runners-worker-1; do
+    [ "$(service "$service")" = "$runners_image:$old_version running healthy" ] || fail "$service after the rollback: $(service "$service")"
+  done
   [ "$(service worker-1)" = "${old_images[0]} running healthy" ] || fail "worker-1 after the rollback: $(service worker-1)"
-  expect_services db n8n redis worker-1
+  expect_services db n8n redis worker-1 runners runners-worker-1
   expect_ran_on_worker worker-1
+  expect_code noix-python worker-1
   hx rm "$marker"
 
   echo "== an update in queue mode must start the worker on the new release after the main instance"
-  converge -v -e n8n_workers=1
+  converge -v "${queue[@]}"
   expect_no_secrets converge
   grep -q "update.yml" "$out/converge.log" || fail "the new version in queue mode was not an update"
   [ "$(service n8n)" = "${images[0]} running healthy" ] || fail "n8n after the update: $(service n8n)"
   [ "$(service worker-1)" = "${images[0]} running healthy" ] || fail "worker-1 after the update: $(service worker-1)"
-  expect_services db n8n redis worker-1
+  for service in runners runners-worker-1; do
+    [ "$(service "$service")" = "$runners_image:$version running healthy" ] || fail "$service after the update: $(service "$service")"
+    expect_worker_after_main "$service"
+  done
+  expect_services db n8n redis worker-1 runners runners-worker-1
   expect_worker_after_main worker-1
   # The newest backup, beside the one of the failed update.
   backup="$(hx sh -c "ls -d $backups/*-$old_version | tail -n 1")"
@@ -925,8 +1087,10 @@ test_queue_update() {
   wait_healthy
   expect_workflow_active
   expect_ran_on_worker worker-1
-  expect_idempotent -e n8n_workers=1
-  play "$here/verify.yml" -e n8n_workers=1
+  expect_code noix-python worker-1
+  expect_runner_logs n8n worker-1 runners runners-worker-1
+  expect_idempotent "${queue[@]}"
+  play "$here/verify.yml" "${queue[@]}"
 }
 
 test_failed_update() {
@@ -1311,7 +1475,8 @@ test_interrupted() {
   [ "$(service n8n)" = "${old_images[0]} running healthy" ] || fail "n8n after the update whose copy failed: $(service n8n)"
 
   echo "== in queue mode, the restore of an interrupted update that adds a worker must stop every worker first"
-  queue=(-e n8n_workers=1)
+  load_set "$runners_image:$old_version" "$runners_image:$version"
+  queue=(-e n8n_workers=1 "${runners_on[@]}")
   converge -e "n8n_version=$old_version" "${queue[@]}"
   play "$here/verify.yml" "${queue[@]}"
   expect_ran_on_worker worker-1
@@ -1319,13 +1484,13 @@ test_interrupted() {
   # Killed once worker-2, which only the new compose file names, runs.
   play_killed interrupted-queue \
     "docker ps -q --filter label=com.docker.compose.project=n8n --filter label=com.docker.compose.service=worker-2 | grep -q ." \
-    -vvv -e n8n_workers=2
+    -vvv "${runners_on[@]}" -e n8n_workers=2
   expect_no_secrets interrupted-queue
   backup="$(hx sed -n 's/^backup: //p' "$progress")"
   [ -n "$backup" ] || fail "the killed update left no marker with a backup: $(hx cat "$progress" 2>&1)"
   write_sentinel
   note_untouched
-  play_fails queue-refused "$here/converge.yml" -vvv -e n8n_workers=2
+  play_fails queue-refused "$here/converge.yml" -vvv "${runners_on[@]}" -e n8n_workers=2
   expect_interrupted_refusal queue-refused "$backup"
   expect_no_secrets queue-refused
   expect_untouched queue-refused
@@ -1352,7 +1517,10 @@ test_interrupted() {
     fail "a worker ran while the database was restored: $(tr '\n' ';' <"$out/queue-restore-events.log")"
   fi
   [ "$(service worker-1)" = "${old_images[0]} running healthy" ] || fail "worker-1 after the restore: $(service worker-1)"
-  expect_services db n8n redis worker-1
+  for service in runners runners-worker-1; do
+    [ "$(service "$service")" = "$runners_image:$old_version running healthy" ] || fail "$service after the restore: $(service "$service")"
+  done
+  expect_services db n8n redis worker-1 runners runners-worker-1
   [ -z "$(hx docker ps -aq --filter label=com.docker.compose.project=n8n --filter label=com.docker.compose.service=worker-2)" ] \
     || fail "a worker-2 container is left after the restore"
   # compose leaves the container it did not create; it must not run.
@@ -1398,6 +1566,9 @@ test_interrupted() {
   new_pin=2.99.0
   hx docker tag "${images[0]}" "test.invalid/n8n:$version"
   hx docker tag "$busybox" "test.invalid/n8n:$new_pin"
+  # No such release of the runners either; the pull before the update needs
+  # the image to exist.
+  hx docker tag "$busybox" "$runners_image:$new_pin"
   converge -e "n8n_version=$version" -e n8n_image=test.invalid/n8n "${queue[@]}"
   play_killed interrupted-failing "grep -qF 'test.invalid/n8n:$new_pin' $dir/compose.yaml" -v \
     -e "n8n_version=$new_pin" -e n8n_image=test.invalid/n8n "${queue[@]}"
@@ -1507,10 +1678,10 @@ test_mountpoint() {
 
 # All scenarios by default; NOIXDEV_INFRA_N8N_TESTS="refusals router" runs
 # only these (router installs a host when install did not run before).
-for scenario in ${NOIXDEV_INFRA_N8N_TESTS:-refusals install router queue update queue_update failed_update rollback_stop interrupted missing_data mountpoint}; do
+for scenario in ${NOIXDEV_INFRA_N8N_TESTS:-refusals install router queue runners update queue_update failed_update rollback_stop interrupted missing_data mountpoint}; do
   case "$scenario" in
-    refusals | install | router | queue | update | queue_update | failed_update | rollback_stop | interrupted | missing_data | mountpoint) "test_$scenario" ;;
-    *) fail "unknown scenario $scenario (refusals, install, router, queue, update, queue_update, failed_update, rollback_stop, interrupted, missing_data, mountpoint)" ;;
+    refusals | install | router | queue | runners | update | queue_update | failed_update | rollback_stop | interrupted | missing_data | mountpoint) "test_$scenario" ;;
+    *) fail "unknown scenario $scenario (refusals, install, router, queue, runners, update, queue_update, failed_update, rollback_stop, interrupted, missing_data, mountpoint)" ;;
   esac
 done
 

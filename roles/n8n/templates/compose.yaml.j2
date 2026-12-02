@@ -51,6 +51,15 @@
         'QUEUE_HEALTH_CHECK_ACTIVE': 'true',
       }) -%}
 {%- endif -%}
+{#- The broker listens for the sidecars, so on every network of the
+    container; the token guards it. -#}
+{%- if n8n_runners | bool -%}
+{%-   set _ = env.update({
+        'N8N_RUNNERS_MODE': 'external',
+        'N8N_RUNNERS_AUTH_TOKEN': n8n_runners_auth_token,
+        'N8N_RUNNERS_BROKER_LISTEN_ADDRESS': '0.0.0.0',
+      }) -%}
+{%- endif -%}
 {%- macro environment() %}
 {%- for key, value in env | dictsort %}
 {{ '\n' if not loop.first }}      {{ key }}: {{ q(value) }}
@@ -177,6 +186,40 @@ services:
     stop_grace_period: {{ n8n_stop_grace_period }}s
     restart: unless-stopped
 {% endfor %}
+{% if n8n_runners | bool %}
+{%   for runner in n8n_runner_services %}
+{%     set runner_env = {} %}
+{%     for key, value in n8n_runners_env.items() %}
+{%       set _ = runner_env.update({key: (('true' if value else 'false') if value is boolean else value)}) %}
+{%     endfor %}
+{%     set _ = runner_env.update({
+         'N8N_RUNNERS_AUTH_TOKEN': n8n_runners_auth_token,
+         'N8N_RUNNERS_LAUNCHER_HEALTH_CHECK_PORT': 5680,
+         'N8N_RUNNERS_TASK_BROKER_URI': 'http://' ~ (runner | regex_replace('^runners-?', '') or 'n8n') ~ ':5679',
+       }) %}
+
+  # Runs the Code nodes of {{ runner | regex_replace('^runners-?', '') or 'n8n' }}. Only on the compose network: nothing calls it.
+  # No depends_on: compose would stop the runners before n8n, which still
+  # finishes its executions then; the launcher waits for its broker by itself.
+  {{ runner }}:
+    image: {{ q(n8n_runners_image ~ ':' ~ n8n_version) }}
+    environment:
+{%     for key, value in runner_env | dictsort %}
+      {{ key }}: {{ q(value) }}
+{%     endfor %}
+    # The launcher's own endpoint: it answers once the launcher runs, also
+    # while no Code node does (the runners start with the first task).
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:5680/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 300s
+      start_interval: 5s
+    stop_grace_period: {{ n8n_stop_grace_period }}s
+    restart: unless-stopped
+{%   endfor %}
+{% endif %}
 
 networks:
   traefik:

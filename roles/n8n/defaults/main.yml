@@ -80,6 +80,23 @@ n8n_redis_image: docker.io/valkey/valkey:9-alpine
 # more directories, separated by ;, must be kept on a volume of their own.
 n8n_env: {}
 
+# n8n's task runners in external mode: a sidecar (n8n_runners_image) beside
+# the main instance and beside every worker runs the JavaScript and Python
+# Code nodes. The n8n image has no Python, so Python Code nodes need it. The
+# tag is always n8n_version: n8n and its runners must match. A change is a
+# reconfigure.
+n8n_runners: false
+n8n_runners_image: docker.io/n8nio/runners
+# Required with n8n_runners, at least 32 characters, best in a vault (openssl
+# rand -hex 32): n8n's task broker and the runners authenticate with it.
+#   n8n_runners_auth_token
+# More settings for the runner containers only (N8N_RUNNERS_* tuning,
+# GENERIC_TIMEZONE, ...); the settings the role sets itself are refused. What
+# Code nodes may import is ruled by the launcher configuration in the image
+# (/etc/n8n-task-runners.json), which overrides NODE_FUNCTION_ALLOW_* and the
+# Python allowlists of the environment.
+n8n_runners_env: {}
+
 # Backups taken before every update (a dump of the database, a copy of the
 # n8n home and the compose file), in n8n_data_dir/backups; the newest
 # n8n_dumps_keep are kept.

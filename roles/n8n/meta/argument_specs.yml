@@ -112,6 +112,28 @@ argument_specs:
         description: >-
           More settings for the n8n containers (environment variables); the
           settings the role sets itself are refused.
+      n8n_runners:
+        type: bool
+        description: >-
+          Run Code nodes (JavaScript and Python) in external task runners, one
+          sidecar beside the main instance and one beside every worker. A
+          change is a reconfigure.
+      n8n_runners_image:
+        type: str
+        description: >-
+          Task runner image without its tag, which is always n8n_version (n8n
+          and its runners must match).
+      n8n_runners_auth_token:
+        type: str
+        no_log: true
+        description: >-
+          Token the task broker and the runners authenticate with (required
+          with n8n_runners, at least 32 characters). Keep it in a vault.
+      n8n_runners_env:
+        type: dict
+        description: >-
+          More settings for the runner containers only (environment
+          variables); the settings the role sets itself are refused.
       n8n_dumps_keep:
         type: int
         description: >-
