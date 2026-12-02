@@ -1214,7 +1214,9 @@ test_nginx() {
   case "$answer" in "HTTP/1.1 101 "*) ;; *) fail "the WebSocket through nginx got: $answer" ;; esac
   printf '%s\n' "$answer" | grep -qx 'echo: noix-ping' || fail "the WebSocket through nginx echoed nothing: $answer"
   ! printf '%s\n' "$answer" | grep -qi '^X-Echo:' || fail "the app got X-Noix-Front on the WebSocket"
-  h varnishlog -d -g request -q 'ReqURL ~ "^/ws"' | grep -Eq 'VCL_return +pipe' \
+  # Here-strings, not pipes: under pipefail a "grep -q" that matches early makes
+  # the writer die of SIGPIPE, and the match reads as a miss.
+  grep -Eq 'VCL_return +pipe' <<<"$(h varnishlog -d -g request -q 'ReqURL ~ "^/ws"')" \
     || fail "the WebSocket did not go through Varnish's pipe"
 
   echo "== nginx: a page slower than Varnish waits for gets Varnish's 503, and reaches PHP once"
@@ -1378,7 +1380,7 @@ test_waf() {
 
   echo "== waf: the front key is not in the WAF's log"
   secret="$(h cat "$key")"
-  ! h docker logs noixdev-waf 2>&1 | grep -qF -- "$secret" || fail "the WAF's log holds the front key"
+  ! grep -qF -- "$secret" <<<"$(h docker logs noixdev-waf 2>&1)" || fail "the WAF's log holds the front key"
   no_key_in_logs
 }
 

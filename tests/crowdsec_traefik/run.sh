@@ -290,18 +290,20 @@ test_ban() {
     code="$(get "$attacker" "$family")"
     [ "$code" = 200 ] || fail "IPv$family: the attacker got $code for the Portainer UI, not 200"
   done
-  hx docker logs traefik-traefik-1 2>&1 | grep -q "^$attacker_v4 - " \
+  # Here-strings, not pipes: under pipefail a "grep -q" that matches early makes
+  # the writer die of SIGPIPE, and the match reads as a miss.
+  grep -q "^$attacker_v4 - " <<<"$(hx docker logs traefik-traefik-1 2>&1)" \
     || fail "Traefik's access log does not show the attacker's IPv4 address $attacker_v4"
-  hx docker logs traefik-traefik-1 2>&1 | grep -q "^$attacker_v6 - " \
+  grep -q "^$attacker_v6 - " <<<"$(hx docker logs traefik-traefik-1 2>&1)" \
     || { hx docker logs traefik-traefik-1 2>&1 | tail -n 5 >&2; fail "Traefik's access log does not show the attacker's IPv6 address $attacker_v6"; }
   echo "   Traefik logs $attacker_v4 and $attacker_v6"
 
   echo "== ban: CrowdSec reads Traefik and bans failed logins"
   hx test -f /etc/crowdsec/acquis.d/noixdev-traefik.yaml || fail "acquis.d/noixdev-traefik.yaml is missing"
-  hx cscli collections list -o json | grep -qF '"crowdsecurity/traefik"' || fail "crowdsecurity/traefik is not installed"
+  grep -qF '"crowdsecurity/traefik"' <<<"$(hx cscli collections list -o json)" || fail "crowdsecurity/traefik is not installed"
   local scenario
   for scenario in noixdev/http-login-bf noixdev/http-login-bf-ipv6; do
-    hx cscli scenarios list -o json | grep -qF "\"$scenario\"" || fail "the scenario $scenario is not loaded"
+    grep -qF "\"$scenario\"" <<<"$(hx cscli scenarios list -o json)" || fail "the scenario $scenario is not loaded"
   done
 
   # Not counted: failed POSTs to a path that is not listed (404 is listed for

@@ -106,15 +106,16 @@ expect_page() {
 # The include line CloudPanel's vhosts get, in the vhost file and in the
 # vhost editor's storage (the site's vhost_template in CloudPanel's database).
 include_line="include /etc/nginx/noix-error-pages.conf;"
+# The matches read a here-string, not a pipe: under pipefail a "grep -q" that
+# matches early makes the writer die of SIGPIPE, and the match reads as a miss.
+vhost_template() { hx sqlite3 /home/clp/htdocs/app/data/db.sq3 "SELECT vhost_template FROM site WHERE domain_name = '$1'"; }
 vhost_has_include() {
   hx grep -qF -- "$include_line" "/etc/nginx/sites-enabled/$1.conf" \
-    && hx sqlite3 /home/clp/htdocs/app/data/db.sq3 "SELECT vhost_template FROM site WHERE domain_name = '$1'" \
-    | grep -qF -- "$include_line"
+    && grep -qF -- "$include_line" <<<"$(vhost_template "$1")"
 }
 vhost_lacks_include() {
   ! hx grep -qF -- "$include_line" "/etc/nginx/sites-enabled/$1.conf" \
-    && ! hx sqlite3 /home/clp/htdocs/app/data/db.sq3 "SELECT vhost_template FROM site WHERE domain_name = '$1'" \
-    | grep -qF -- "$include_line"
+    && ! grep -qF -- "$include_line" <<<"$(vhost_template "$1")"
 }
 
 # A CloudPanel server's nginx holds 8080 (the PHP sites' backend), so

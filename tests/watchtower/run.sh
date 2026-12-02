@@ -229,10 +229,12 @@ test_settings() {
   converge zone-set -e watchtower_timezone=Europe/Berlin
   wt_env | grep -qx 'TZ=Europe/Berlin' || fail "TZ is not Europe/Berlin: $(wt_env | grep '^TZ=' || true)"
   for _ in $(seq 30); do
-    hx docker logs "$wt" 2>&1 | grep -Eq 'Next scheduled run: [0-9-]+ [0-9:]+ CES?T ' && break
+    # A here-string, not a pipe: under pipefail a "grep -q" that matches early
+    # makes the writer die of SIGPIPE, and the match reads as a miss.
+    grep -Eq 'Next scheduled run: [0-9-]+ [0-9:]+ CES?T ' <<<"$(hx docker logs "$wt" 2>&1)" && break
     sleep 1
   done
-  hx docker logs "$wt" 2>&1 | grep -Eq 'Next scheduled run: [0-9-]+ [0-9:]+ CES?T ' \
+  grep -Eq 'Next scheduled run: [0-9-]+ [0-9:]+ CES?T ' <<<"$(hx docker logs "$wt" 2>&1)" \
     || { hx docker logs "$wt" >&2; fail "Watchtower does not schedule in Berlin's time"; }
   echo "   $(hx docker logs "$wt" 2>&1 | grep -o 'Next scheduled run: [^"]*' | head -1)"
 
