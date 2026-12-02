@@ -1,0 +1,29 @@
+---
+# What apt runs: dist (dist-upgrade, which may add and remove packages, as a
+# new kernel needs) or safe (yes is the same: upgrade, which removes none).
+system_update_upgrade: dist
+# Remove packages that nothing needs any more (old kernels among them).
+system_update_autoremove: true
+# Packages kept at their installed version for this run, such as docker-ce and
+# containerd.io on a host whose own Docker must not restart. A package that is
+# not installed is skipped; one that was held before stays held afterwards,
+# the others are released, also when the upgrade fails.
+system_update_hold: []
+# Reboot when the host asks for it (/var/run/reboot-required) after the
+# upgrade. false never reboots and reports the pending reboot.
+system_update_reboot: true
+# Seconds the reboot may take until the host answers again, and then until
+# Docker does.
+system_update_reboot_timeout: 900
+# After a reboot, wait until docker.service is active and docker info answers,
+# when it was running before the reboot.
+system_update_wait_for_docker: true
+# Seconds to wait for the locks of apt and dpkg, which unattended-upgrades may
+# hold.
+system_update_lock_timeout: 600
+
+# For the role's own tests only, where a container cannot reboot: the command
+# that stands in for the reboot and the one that reads the boot ID, which
+# ansible.builtin.reboot waits to change. Empty: the module's own.
+system_update_reboot_command: ""
+system_update_boot_time_command: ""

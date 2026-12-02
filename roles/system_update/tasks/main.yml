@@ -1,0 +1,230 @@
+---
+# In this order: the package lists, the holds of this run, the upgrade,
+# autoremove, the release of the holds (always), the reboot when the host asks
+# for it and it is allowed, Docker after it, the report
+# (system_update_report). unattended-upgrades and the settings of the base
+# role stay as they are.
+
+- name: Check the settings
+  ansible.builtin.assert:
+    that:
+      - system_update_upgrade | string | lower in ['dist', 'safe', 'yes', 'true']
+      - system_update_reboot_timeout | int > 0
+      - system_update_lock_timeout | int >= 0
+    fail_msg: >-
+      system_update_upgrade must be dist or safe (or yes, the same as safe),
+      system_update_reboot_timeout positive and system_update_lock_timeout not
+      negative. The role changes nothing.
+    quiet: true
+
+# A single name as a string would be read as its characters.
+- name: Check system_update_hold
+  ansible.builtin.assert:
+    that:
+      - system_update_hold is sequence
+      - system_update_hold is not string
+      - system_update_hold is not mapping
+      - >-
+        system_update_hold | select('string') | select('match', system_update_package_pattern) | list | length
+        == system_update_hold | length
+    fail_msg: >-
+      system_update_hold must be a list of package names (lowercase letters,
+      digits, +, - and ., no version and no architecture). The role changes
+      nothing.
+    quiet: true
+
+# A run that was stopped while it held packages.
+- name: Read the holds a stopped run left
+  ansible.builtin.slurp:
+    src: "{{ system_update_holds_file }}"
+  register: system_update_left
+  failed_when: false
+  check_mode: false
+
+- name: Release the holds a stopped run left
+  ansible.builtin.include_tasks: release.yml
+  vars:
+    system_update_release: "{{ (system_update_left.content | b64decode).split() }}"
+  when:
+    - system_update_left.content is defined
+    - not ansible_check_mode
+
+- name: Look whether Docker runs
+  ansible.builtin.command:
+    argv: [systemctl, is-active, --quiet, docker.service]
+  register: system_update_docker
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# In check mode too, which would report against old lists otherwise; it does
+# not install python3-apt for that.
+- name: Update the package lists
+  ansible.builtin.apt:
+    update_cache: true
+    lock_timeout: "{{ system_update_lock_timeout }}"
+    auto_install_module_deps: "{{ not ansible_check_mode }}"
+  # The lists are not a change of the host worth a report.
+  changed_when: false
+  check_mode: false
+
+- name: Read the packages before the upgrade
+  ansible.builtin.include_tasks: packages.yml
+
+- name: Note the packages before the upgrade
+  ansible.builtin.set_fact:
+    system_update_before: "{{ system_update_packages }}"
+    # Installed and not held already, so that this run may release them.
+    system_update_to_hold: >-
+      {%- set names = [] -%}
+      {%- for name in system_update_hold | unique -%}
+      {%-   if name in system_update_packages and not system_update_packages[name].held -%}
+      {%-     set _ = names.append(name) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ names }}
+
+- name: Upgrade the packages
+  block:
+    # Before the holds: a run stopped between the two leaves no hold that is
+    # not listed here.
+    - name: Note the packages held for this run
+      ansible.builtin.copy:
+        dest: "{{ system_update_holds_file }}"
+        content: "{{ system_update_to_hold | join('\n') }}\n"
+        owner: root
+        group: root
+        mode: "0600"
+      changed_when: false
+      when:
+        - system_update_to_hold | length > 0
+        - not ansible_check_mode
+
+    - name: Hold packages for this run
+      ansible.builtin.command:
+        argv: "{{ ['apt-mark', 'hold'] + system_update_to_hold }}"
+      register: system_update_hold_result
+      # dpkg --set-selections has no lock timeout of its own; its message is
+      # read below.
+      environment:
+        LC_ALL: C
+      until: system_update_hold_result.rc == 0 or 'lock' not in system_update_hold_result.stderr
+      retries: "{{ system_update_lock_retries }}"
+      delay: 10
+      changed_when: false
+      when:
+        - system_update_to_hold | length > 0
+        - not ansible_check_mode
+
+    - name: Run the upgrade
+      ansible.builtin.apt:
+        upgrade: "{{ system_update_upgrade_mode }}"
+        force_apt_get: true
+        lock_timeout: "{{ system_update_lock_timeout }}"
+      register: system_update_result
+
+    - name: Remove packages that nothing needs any more
+      ansible.builtin.apt:
+        autoremove: true
+        lock_timeout: "{{ system_update_lock_timeout }}"
+      when: system_update_autoremove | bool
+  always:
+    - name: Release the packages held for this run
+      ansible.builtin.include_tasks: release.yml
+      vars:
+        system_update_release: "{{ system_update_to_hold }}"
+      when:
+        - system_update_to_hold | length > 0
+        - not ansible_check_mode
+
+- name: Read the packages after the upgrade
+  ansible.builtin.include_tasks: packages.yml
+
+# In check mode apt only lists what it would install; the packages this run
+# would hold are not held there, so they are left out here.
+- name: Note what changed
+  ansible.builtin.set_fact:
+    system_update_upgraded: >-
+      {%- set names = [] -%}
+      {%- if ansible_check_mode -%}
+      {%-   for name in system_update_result.stdout | default('') | regex_findall('(?m)^Inst (\S+) \[') -%}
+      {%-     if name not in system_update_hold -%}{%- set _ = names.append(name) -%}{%- endif -%}
+      {%-   endfor -%}
+      {%- else -%}
+      {%-   for name, package in system_update_packages.items() -%}
+      {%-     if name in system_update_before and system_update_before[name].version != package.version -%}
+      {%-       set _ = names.append(name) -%}
+      {%-     endif -%}
+      {%-   endfor -%}
+      {%- endif -%}
+      {{ names | sort }}
+    system_update_new: "{{ system_update_packages.keys() | difference(system_update_before.keys()) | sort }}"
+    system_update_removed: "{{ system_update_before.keys() | difference(system_update_packages.keys()) | sort }}"
+
+- name: Look whether the host asks for a reboot
+  ansible.builtin.stat:
+    path: /var/run/reboot-required
+    get_checksum: false
+  register: system_update_reboot_required
+
+- name: Read which packages ask for the reboot
+  ansible.builtin.slurp:
+    src: /var/run/reboot-required.pkgs
+  register: system_update_reboot_pkgs
+  failed_when: false
+  check_mode: false
+  when: system_update_reboot_required.stat.exists
+
+- name: Reboot the host
+  ansible.builtin.reboot:
+    reboot_timeout: "{{ system_update_reboot_timeout }}"
+    reboot_command: "{{ system_update_reboot_command | default(omit, true) }}"
+    boot_time_command: "{{ system_update_boot_time_command | default(omit, true) }}"
+    msg: Reboot after a system update (noixdev.infra.system_update)
+  register: system_update_rebooted
+  when:
+    - system_update_reboot_required.stat.exists
+    - system_update_reboot | bool
+    - not ansible_check_mode
+
+- name: Wait for Docker after the reboot
+  ansible.builtin.command:
+    argv: [sh, -c, "systemctl is-active --quiet docker.service && docker info >/dev/null"]
+  register: system_update_docker_ready
+  until: system_update_docker_ready.rc == 0
+  retries: "{{ (system_update_reboot_timeout | int / 5) | round(0, 'ceil') | int }}"
+  delay: 5
+  changed_when: false
+  when:
+    - system_update_rebooted is not skipped
+    - system_update_wait_for_docker | bool
+    - system_update_docker.rc == 0
+
+- name: Note the report
+  ansible.builtin.set_fact:
+    system_update_report: >-
+      {%- set count = system_update_upgraded | length -%}
+      {%- set parts = [(count | string) ~ (' package' if count == 1 else ' packages')
+                       ~ (' would be' if ansible_check_mode else '') ~ ' upgraded'] -%}
+      {%- if system_update_new | length > 0 -%}{%- set _ = parts.append((system_update_new | length | string) ~ ' new') -%}{%- endif -%}
+      {%- if system_update_removed | length > 0 -%}{%- set _ = parts.append((system_update_removed | length | string) ~ ' removed') -%}{%- endif -%}
+      {%- if system_update_rebooted is not skipped -%}
+      {%-   set _ = parts.append('rebooted') -%}
+      {%- elif system_update_reboot_required.stat.exists -%}
+      {%-   set pkgs = (system_update_reboot_pkgs.content | default('') | b64decode).split() | unique | sort | join(', ') -%}
+      {%-   set _ = parts.append(('would reboot' if system_update_reboot | bool else 'reboot pending (system_update_reboot is false)')
+                                ~ (': ' ~ pkgs if pkgs else '')) -%}
+      {%- endif -%}
+      system_update: {{ parts | join(', ') }}
+
+- name: Report the update
+  ansible.builtin.debug:
+    msg: "{{ system_update_report }}"
+
+- name: List the packages
+  ansible.builtin.debug:
+    msg:
+      upgraded: "{{ system_update_upgraded }}"
+      new: "{{ system_update_new }}"
+      removed: "{{ system_update_removed }}"
+  when: (system_update_upgraded + system_update_new + system_update_removed) | length > 0

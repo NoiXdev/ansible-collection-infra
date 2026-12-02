@@ -1,0 +1,22 @@
+---
+# Reads the installed packages into system_update_packages: {name: {version,
+# held}}; the ones with only configuration files left are not among them.
+
+- name: List the installed packages
+  ansible.builtin.command:
+    argv: [dpkg-query, --show, "--showformat=${Package} ${Version} ${db:Status-Abbrev}\\n"]
+  register: system_update_dpkg
+  changed_when: false
+  check_mode: false
+
+- name: Note the installed packages
+  ansible.builtin.set_fact:
+    system_update_packages: >-
+      {%- set found = {} -%}
+      {%- for line in system_update_dpkg.stdout_lines -%}
+      {%-   set name, version, status = line.split() -%}
+      {%-   if status[1] == 'i' -%}
+      {%-     set _ = found.update({name: {'version': version, 'held': status[0] == 'h'}}) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ found }}

@@ -28,9 +28,9 @@ UBUNTU=24.04 tests/services/run.sh  # the service roles, on their own (also UBUN
 
 `tests/all.sh` runs the suites `e2e` (`tests/run.sh`, the container roles in Docker-in-Docker),
 `host` (`tests/host/run.sh` on Ubuntu 24.04 and 26.04, set `HOST_UBUNTU` for fewer),
-`harbor`, `listmonk`, `paperless`, `tandoor`, `n8n`, `anubis`, `mailcow`, `cloudpanel`, `pulsix_agent`, `backrest`, `vaultwarden`, `postal`, `waf`, `varnish` and `graylog` (`tests/<suite>/run.sh`).
+`harbor`, `listmonk`, `paperless`, `tandoor`, `n8n`, `anubis`, `mailcow`, `cloudpanel`, `pulsix_agent`, `backrest`, `vaultwarden`, `postal`, `waf`, `varnish`, `graylog`, `watchtower`, `teamspeak`, `crowdsec_traefik` and `system_update` (`tests/<suite>/run.sh`).
 A release suite (`host`, `services`, `pulsix_agent`, `vaultwarden`, `postal`, `waf`, `varnish`,
-`graylog`: a `<suite>_releases` line in `tests/all.sh`) runs once per Ubuntu release, as the
+`graylog`, `crowdsec_traefik`, `system_update`: a `<suite>_releases` line in `tests/all.sh`) runs once per Ubuntu release, as the
 entry `<suite>-<release>`; `<SUITE>_UBUNTU` (`HOST_UBUNTU`, `POSTAL_UBUNTU`,
 `PULSIX_AGENT_UBUNTU`, ...) selects fewer. It stops starting entries at the first failing one
 unless you pass `--keep-going`, and ends with a summary of each entry's result and runtime; the
@@ -76,6 +76,8 @@ waf roles on one host with Docker inside (WebSocket upgrades, the path around a 
 the nginx run's refusals). The
 `graylog` suite runs Graylog with Traefik on a systemd test host with Docker inside, once per
 release (`NOIXDEV_INFRA_GRAYLOG_TESTS` picks scenarios). The
+`system_update` suite upgrades small test packages from a local apt repository, once per release,
+with stand-ins for the reboot (`NOIXDEV_INFRA_SYSTEM_UPDATE_TESTS` picks scenarios). The
 `mailcow` suite needs network
 access and about 5 GB of images, `paperless` about 4 GB of images and half an hour
 (`NOIXDEV_INFRA_PAPERLESS_TESTS` picks scenarios), `tandoor` about 2 GB and `n8n` about 3 GB of images, `cloudpanel` runs CloudPanel's real installer.
