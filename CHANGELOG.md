@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0 — 2026-12-02
+
 - `traefik`: `traefik_network_ipv6_subnet` (default empty) gives the shared network an IPv6
   subnet, such as the ULA `fd00:172:31:255::/64`. Without it, Docker's userland proxy accepts
   IPv6 clients and Traefik logs the network's gateway as their address; with it, Docker forwards
