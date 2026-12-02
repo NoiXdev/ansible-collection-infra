@@ -125,7 +125,7 @@
   vars:
     n8n_owned: >-
       {{ (n8n_env if n8n_env is mapping else {}).keys()
-         | select('in', n8n_env_owned)
+         | select('in', n8n_env_owned + (n8n_env_owned_runners if n8n_runners | bool else []))
          | union((n8n_env if n8n_env is mapping else {}).keys()
                  | select('match', '^(' ~ n8n_env_owned_prefixes | join('|') ~ ')'))
          | sort }}
@@ -152,6 +152,62 @@
       seconds from 1 to 99999 (n8n's default is 30); the role gives n8n
       15 seconds more to stop before Docker kills it.
     quiet: true
+
+- name: Check the settings of the task runners
+  when: n8n_runners | bool
+  block:
+    - name: Check n8n_runners_image
+      ansible.builtin.assert:
+        that: n8n_runners_image | string | length > 0
+        fail_msg: n8n_runners_image must be set (the image without its tag).
+        quiet: true
+
+    - name: Check that n8n_runners_auth_token is set
+      ansible.builtin.assert:
+        that: n8n_runners_auth_token | default('', true) | string | length > 0
+        fail_msg: >-
+          n8n_runners_auth_token is required with n8n_runners: n8n and the
+          task runners authenticate with it. Keep it in a vault.
+        quiet: true
+
+    # The message names the length only, never the token.
+    - name: Check the length of n8n_runners_auth_token
+      ansible.builtin.assert:
+        that: n8n_runners_auth_token | string | length >= 32
+        fail_msg: >-
+          n8n_runners_auth_token must be at least 32 characters long (openssl
+          rand -hex 32 makes one).
+        quiet: true
+
+    - name: Check n8n_runners_env
+      ansible.builtin.assert:
+        that:
+          - n8n_runners_env is mapping
+          - n8n_runners_env.keys() | reject('match', '^[A-Z][A-Z0-9_]*$') | list | length == 0
+          - n8n_runners_env.values() | select('mapping') | list | length == 0
+          - n8n_runners_env.values() | reject('string') | select('iterable') | list | length == 0
+          - n8n_runners_owned | length == 0
+        fail_msg: >-
+          n8n_runners_env keys must be environment variable names (uppercase
+          letters, digits and _) with plain values, and the role sets these
+          itself: {{ n8n_runners_owned | join(', ') if n8n_runners_owned else 'none' }}.
+        quiet: true
+      vars:
+        n8n_runners_owned: >-
+          {{ (n8n_runners_env if n8n_runners_env is mapping else {}).keys()
+             | select('in', n8n_runners_env_owned) | sort }}
+
+    - name: Check that n8n_runners_env has a value for every key
+      ansible.builtin.assert:
+        that: n8n_runners_env_null | length == 0
+        fail_msg: >-
+          n8n_runners_env has no value for {{ n8n_runners_env_null | join(', ') }}
+          (null, as a key left empty in YAML is), which would reach the
+          runners as the text None. Set a value, '' for an empty one, or
+          remove the key.
+        quiet: true
+      vars:
+        n8n_runners_env_null: "{{ n8n_runners_env | dict2items | selectattr('value', 'none') | map(attribute='key') | sort }}"
 
 # Also refuses after a failed update (its marker) and after an update that
 # did not finish (its marker, step update), on a downgrade, another

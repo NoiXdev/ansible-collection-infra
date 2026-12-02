@@ -1,6 +1,6 @@
 ---
-# The pin is newer than the installed version. The new image first (a failed
-# pull changes nothing); then n8n and its workers stopped, the backup
+# The pin is newer than the installed version. The new image, with
+# n8n_runners the task runners' too, first (a failed pull changes nothing); then n8n and its workers stopped, the backup
 # (snapshot.yml: dump, home), the compose file written with the new version,
 # the stack started (start.yml: the main instance migrates the database on
 # start, the workers follow once it is healthy) and checked (the readiness
@@ -42,6 +42,10 @@
         argv: [docker, pull, --quiet, "{{ n8n_new_image }}"]
       changed_when: true
       when: n8n_new_image_local.rc != 0
+
+    - name: Get the image of the task runners
+      ansible.builtin.include_tasks: runners_image.yml
+      when: n8n_runners | bool
 
     - name: Note when the update starts
       ansible.builtin.set_fact:
@@ -88,9 +92,23 @@
     # running executions finish (N8N_GRACEFUL_SHUTDOWN_TIMEOUT).
     - name: Stop n8n and its workers for the update
       ansible.builtin.command:
-        argv: "{{ ['docker', 'compose', 'stop'] + (n8n_compose_on_disk.services | list | reject('in', ['db', 'redis']) | list) }}"
+        argv: >-
+          {{ ['docker', 'compose', 'stop']
+             + (n8n_compose_on_disk.services | list | reject('in', ['db', 'redis'])
+                | reject('match', '^runners(-worker-[0-9]+)?$') | list) }}
         chdir: "{{ n8n_dir }}"
       changed_when: true
+
+    # After n8n, whose last executions may still need a Code node; those of
+    # the compose file on disk, which n8n_runners may no longer name.
+    - name: Stop the task runners for the update
+      ansible.builtin.command:
+        argv: "{{ ['docker', 'compose', 'stop'] + n8n_runners_before }}"
+        chdir: "{{ n8n_dir }}"
+      changed_when: true
+      vars:
+        n8n_runners_before: "{{ n8n_compose_on_disk.services | list | select('match', '^runners(-worker-[0-9]+)?$') | list }}"
+      when: n8n_runners_before | length > 0
 
     - name: Back up the database and the home
       ansible.builtin.include_tasks: snapshot.yml

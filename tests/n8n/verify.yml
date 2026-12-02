@@ -6,7 +6,8 @@
 # workflow with a Webhook node, created and activated through the API once
 # per installation, that answers its production webhook; and a second one
 # (noix-files) that writes the text of its webhook call to a file below
-# /files, which run.sh calls (expect_file_written). n8n allows five
+# /files, which run.sh calls (expect_file_written); with n8n_runners the task
+# runners and two workflows with a Code node (expect_code). n8n allows five
 # logins a minute per e-mail address, so this playbook logs in once.
 - name: Verify
   hosts: all
@@ -16,6 +17,9 @@
     n8n_dir: /opt/n8n
     verify_workers: "{{ n8n_workers | default(0) | int }}"
     verify_worker_services: "{{ range(1, verify_workers | int + 1) | map('string') | map('regex_replace', '^', 'worker-') | list }}"
+    verify_runners: "{{ n8n_runners | default(false) | bool }}"
+    verify_runner_services: >-
+      {{ (['runners'] + verify_worker_services | map('regex_replace', '^', 'runners-') | list) if verify_runners else [] }}
     verify_redis_image: >-
       {{ (lookup('ansible.builtin.file', playbook_dir ~ '/../../roles/n8n/defaults/main.yml') | from_yaml).n8n_redis_image }}
     verify_base: http://127.0.0.1
@@ -95,6 +99,62 @@
           main: [[{node: To file, type: main, index: 0}]]
         To file:
           main: [[{node: Write, type: main, index: 0}]]
+    # POST /webhook/noix-python answers the sum a Code node (pythonNative) computed.
+    verify_python_workflow:
+      name: noix-python
+      settings: {}
+      nodes:
+        - id: 7b9e2a40-0000-4000-8000-0000000000c1
+          name: Webhook
+          type: n8n-nodes-base.webhook
+          typeVersion: 2
+          position: [0, 0]
+          webhookId: 7b9e2a40-0000-4000-8000-0000000000c2
+          parameters:
+            httpMethod: POST
+            path: noix-python
+            responseMode: lastNode
+            options: {}
+        - id: 7b9e2a40-0000-4000-8000-0000000000c3
+          name: Code
+          type: n8n-nodes-base.code
+          typeVersion: 2
+          position: [220, 0]
+          parameters:
+            mode: runOnceForAllItems
+            language: pythonNative
+            pythonCode: 'return [{"json": {"sum": sum(range(10))}}]'
+      connections:
+        Webhook:
+          main: [[{node: Code, type: main, index: 0}]]
+    # POST /webhook/noix-js answers the sum a Code node (javaScript) computed.
+    verify_js_workflow:
+      name: noix-js
+      settings: {}
+      nodes:
+        - id: 7b9e2a40-0000-4000-8000-0000000000d1
+          name: Webhook
+          type: n8n-nodes-base.webhook
+          typeVersion: 2
+          position: [0, 0]
+          webhookId: 7b9e2a40-0000-4000-8000-0000000000d2
+          parameters:
+            httpMethod: POST
+            path: noix-js
+            responseMode: lastNode
+            options: {}
+        - id: 7b9e2a40-0000-4000-8000-0000000000d3
+          name: Code
+          type: n8n-nodes-base.code
+          typeVersion: 2
+          position: [220, 0]
+          parameters:
+            mode: runOnceForAllItems
+            language: javaScript
+            jsCode: "return [{json: {sum: [...Array(10).keys()].reduce((a, b) => a + b, 0)}}];"
+      connections:
+        Webhook:
+          main: [[{node: Code, type: main, index: 0}]]
   tasks:
     - name: Find the containers of the compose project
       ansible.builtin.command:
@@ -126,7 +186,7 @@
     - name: Check the containers, their ports, environment and mounts, the compose file and the fingerprint
       ansible.builtin.assert:
         that:
-          - containers | sort == (['db', 'n8n'] + ((['redis'] + verify_worker_services) if verify_workers | int > 0 else [])) | sort
+          - containers | sort == (['db', 'n8n'] + ((['redis'] + verify_worker_services) if verify_workers | int > 0 else []) + verify_runner_services) | sort
           - containers.values() | map(attribute='State.Running') | select | list | length == containers | length
           - containers.values() | map(attribute='State.Health.Status') | unique | list == ['healthy']
           # No published port: n8n is reached through Traefik only.
@@ -172,7 +232,7 @@
           - (verify_fingerprint_content.content | b64decode | trim) == (n8n_encryption_key | hash('sha256'))
         fail_msg: >-
           {{ containers.values() | map(attribute='Config.Env') | flatten
-             | reject('match', '(N8N_ENCRYPTION_KEY|DB_POSTGRESDB_PASSWORD|POSTGRES_PASSWORD)=') | list }}
+             | reject('match', '(N8N_ENCRYPTION_KEY|N8N_RUNNERS_AUTH_TOKEN|DB_POSTGRESDB_PASSWORD|POSTGRES_PASSWORD)=') | list }}
           {{ containers.values() | map(attribute='Mounts') | list }}
           compose {{ verify_compose.stat.mode | default('missing') }}, fingerprint
           {{ verify_fingerprint.stat.mode | default('missing') }}
@@ -214,7 +274,7 @@
           - workers | map(attribute='Config.Labels') | map('dict2items') | flatten | selectattr('key', 'match', 'traefik') | list | length == 0
         fail_msg: >-
           {{ containers.values() | map(attribute='Config.Env') | flatten
-             | reject('match', '(N8N_ENCRYPTION_KEY|DB_POSTGRESDB_PASSWORD|POSTGRES_PASSWORD|N8N_INSTANCE_OWNER_PASSWORD_HASH)=') | list }}
+             | reject('match', '(N8N_(ENCRYPTION_KEY|RUNNERS_AUTH_TOKEN|INSTANCE_OWNER_PASSWORD_HASH)|(DB_POSTGRESDB|POSTGRES)_PASSWORD)=') | list }}
           {{ containers.values() | map(attribute='Mounts') | list }}
           {{ containers.values() | map(attribute='Config.Cmd') | list }}
           {{ containers.values() | map(attribute='NetworkSettings.Networks') | map('list') | list }}
@@ -238,6 +298,47 @@
         quiet: true
       when: verify_workers | int == 0
       vars: *verify_containers
+
+    # A sidecar per n8n service that executes Code nodes, with that service's
+    # broker and the token n8n has; reached by nothing but the compose network.
+    - name: Check the task runners
+      ansible.builtin.assert:
+        that:
+          - "'N8N_RUNNERS_MODE=external' in n8n.Config.Env"
+          - "'N8N_RUNNERS_BROKER_LISTEN_ADDRESS=0.0.0.0' in n8n.Config.Env"
+          - ('N8N_RUNNERS_AUTH_TOKEN=' ~ n8n_runners_auth_token) in n8n.Config.Env
+          - runners | map(attribute='Config.Image') | unique | list == [verify_runners_image ~ ':' ~ (n8n.Config.Image.split(':') | last)]
+          - runners | map(attribute='Config.Env') | select('contains', verify_token) | list | length == runners | length
+          - runners | map(attribute='Config.Env') | flatten | select('match', 'N8N_RUNNERS_TASK_BROKER_URI=') | list == verify_brokers
+          - runners | map(attribute='Config.StopTimeout') | unique | list == [45]
+          - runners | map(attribute='HostConfig.RestartPolicy.Name') | unique | list == ['unless-stopped']
+          - runners | map(attribute='Mounts') | flatten | length == 0
+          - runners | map(attribute='NetworkSettings.Networks') | map('list') | unique | list == [['n8n_default']]
+          - runners | map(attribute='Config.Labels') | map('dict2items') | flatten | selectattr('key', 'match', 'traefik') | list | length == 0
+        fail_msg: >-
+          {{ runners | map(attribute='Config.Env') | flatten | reject('match', 'N8N_RUNNERS_AUTH_TOKEN=') | list }}
+          {{ runners | map(attribute='Config.Image') | list }}
+          {{ runners | map(attribute='NetworkSettings.Networks') | map('list') | list }}
+        quiet: true
+      when: verify_runners
+      vars:
+        containers: >-
+          {%- set found = {} -%}
+          {%- for c in verify_inspect.stdout | from_json -%}
+          {%-   set _ = found.update({c.Config.Labels['com.docker.compose.service']: c}) -%}
+          {%- endfor -%}
+          {{ found }}
+        n8n: "{{ containers.n8n }}"
+        runners: "{{ verify_runner_services | map('extract', containers) | list }}"
+        verify_brokers: >-
+          {%- set uris = [] -%}
+          {%- for name in ['n8n'] + verify_worker_services -%}
+          {%-   set _ = uris.append('N8N_RUNNERS_TASK_BROKER_URI=http://' ~ name ~ ':5679') -%}
+          {%- endfor -%}
+          {{ uris }}
+        verify_token: "N8N_RUNNERS_AUTH_TOKEN={{ n8n_runners_auth_token }}"
+        verify_runners_image: >-
+          {{ (lookup('ansible.builtin.file', playbook_dir ~ '/../../roles/n8n/defaults/main.yml') | from_yaml).n8n_runners_image }}
 
     # Once Traefik routes to the healthy container.
     - name: Log in as the owner through Traefik
@@ -361,6 +462,36 @@
         fail_msg: "{{ verify_files_activated.json | to_json }}"
         quiet: true
       when: verify_files_created is not skipped
+
+    # run.sh calls them (expect_code).
+    - name: Create the Code node workflows
+      ansible.builtin.uri:
+        url: "{{ verify_base }}/rest/workflows"
+        method: POST
+        headers: "{{ verify_auth }}"
+        body_format: json
+        body: "{{ item }}"
+      loop: "{{ [verify_python_workflow, verify_js_workflow] }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: verify_code_created
+      when:
+        - verify_runners
+        - verify_workflows.json.data | selectattr('name', 'equalto', item.name) | list | length == 0
+
+    - name: Activate the Code node workflows
+      ansible.builtin.uri:
+        url: "{{ verify_base }}/rest/workflows/{{ item.json.data.id }}/activate"
+        method: POST
+        headers: "{{ verify_auth }}"
+        body_format: json
+        body:
+          versionId: "{{ item.json.data.versionId }}"
+      loop: "{{ verify_code_created.results | rejectattr('skipped', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      register: verify_code_activated
+      failed_when: not verify_code_activated.json.data.active | default(false)
 
     # n8n registers the webhook within seconds of the activation.
     - name: Call the production webhook through Traefik

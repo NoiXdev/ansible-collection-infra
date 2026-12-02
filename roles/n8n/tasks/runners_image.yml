@@ -1,0 +1,16 @@
+---
+# With n8n_runners: the task runner image on the host before anything
+# changes, so that a failed pull leaves the installation as it is.
+
+- name: Look for the image of the task runners {{ n8n_version }}
+  ansible.builtin.command:
+    argv: [docker, image, inspect, --format, "{{ '{{.Id}}' }}", "{{ n8n_runners_image }}:{{ n8n_version }}"]
+  register: n8n_runners_image_local
+  changed_when: false
+  failed_when: false
+
+- name: Pull the task runners {{ n8n_version }}
+  ansible.builtin.command:
+    argv: [docker, pull, --quiet, "{{ n8n_runners_image }}:{{ n8n_version }}"]
+  changed_when: true
+  when: n8n_runners_image_local.rc != 0
