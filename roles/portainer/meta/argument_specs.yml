@@ -63,7 +63,7 @@ argument_specs:
       portainer_login_total_burst:
         type: int
         description: >-
-          Logins all clients together can make at once; at most 8 and at most
+          Logins all clients together can make at once; at most 5 and at most
           portainer_login_total_interval.
       portainer_login_total_interval:
         type: int

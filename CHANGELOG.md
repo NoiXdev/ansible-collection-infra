@@ -36,7 +36,9 @@
   `portainer_login_total_interval`); beyond that the answer is 429. The UI, logout and requests
   with an access token are not limited. Values that would let one client use up the total, or
   Portainer's own limiter trigger, are refused before the role changes the host. On the next run
-  Portainer is recreated once for its new labels. Scripts that log in with a password more often
+  Portainer is recreated once for its new labels. Traefik starts the counts over whenever its
+  configuration changes, so a flood during several changes in a row can still trigger Portainer's
+  limiter; restarting Portainer lifts that ban. Scripts that log in with a password more often
   need an access token. With several default entrypoints in Traefik, set
   `portainer_traefik_entrypoint`: each entrypoint with settings of its own counts separately.
 

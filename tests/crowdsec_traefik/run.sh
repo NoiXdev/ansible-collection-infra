@@ -258,18 +258,23 @@ test_refusals() {
     -e traefik_network_ipv6_subnet=
   hx docker network rm proxy >/dev/null
 
-  local settings
-  for case in total-burst total-rate client-burst client-rate zero negative text; do
+  # Each case breaks one check only; "why" is in the assertion or error that
+  # refused it.
+  local settings why
+  for case in total-burst total-rate client-burst client-rate zero text switch; do
     case "$case" in
-      total-burst) settings='"portainer_login_total_burst": 9, "portainer_login_total_interval": 10' ;;
-      total-rate) settings='"portainer_login_total_burst": 4, "portainer_login_total_interval": 3' ;;
-      client-burst) settings='"portainer_login_client_burst": 4' ;;
-      client-rate) settings='"portainer_login_client_interval": 15' ;;
-      zero) settings='"portainer_login_client_burst": 0' ;;
-      negative) settings='"portainer_login_client_burst": -1' ;;
-      text) settings='"portainer_login_total_interval": "5s"' ;;
+      total-burst) settings='"portainer_login_total_burst": 6, "portainer_login_total_interval": 6' why='portainer_login_total_burst | int <= 5' ;;
+      total-rate) settings='"portainer_login_total_burst": 4, "portainer_login_total_interval": 3' why='portainer_login_total_burst | int <= portainer_login_total_interval' ;;
+      client-burst) settings='"portainer_login_client_burst": 4' why='portainer_login_client_burst | int < portainer_login_total_burst' ;;
+      client-rate) settings='"portainer_login_client_interval": 15' why='< portainer_login_client_interval' ;;
+      zero) settings='"portainer_login_client_burst": 0' why='portainer_login_client_burst | int >= 1' ;;
+      text) settings='"portainer_login_total_interval": "5s"' why="'portainer_login_total_interval' is of type" ;;
+      # The argument spec takes y for true, the bool filter for false.
+      switch) settings='"portainer_login_limit": "y"' why='portainer_login_limit | string | lower in' ;;
     esac
     refused "portainer-login-$case" "portainer_login_" portainer.yml /opt/portainer -e "{$settings}"
+    grep -qF -- "$why" "$out/portainer-login-$case.log" \
+      || { cat "$out/portainer-login-$case.log" >&2; fail "portainer-login-$case: refused by another check than: $why"; }
   done
 }
 
@@ -419,10 +424,16 @@ test_login_limit() {
   expect_login bystander-v6 200 "$bystander" 6 "$admin_password"
 
   echo "== login_limit: CrowdSec still bans"
-  sleep 32
-  for i in 1 2 3; do
-    code="$(login "$attacker" 4 wrong-password)"
-    [ "$code" = 422 ] || [ "$code" = 000 ] || fail "attacker-v4 again $i: got $code, not 422"
+  # 6 failures within a minute, as fast as the limit lets them through: 3, and
+  # 3 more once Traefik has forgotten the client. The failures above may make
+  # the ban come earlier (000).
+  local round
+  for round in 1 2; do
+    sleep 32
+    for i in 1 2 3; do
+      code="$(login "$attacker" 4 wrong-password)"
+      [ "$code" = 422 ] || [ "$code" = 000 ] || fail "attacker-v4, round $round, $i: got $code, not 422"
+    done
   done
   wait_decision Ip "$attacker_v4" noixdev/http-login-bf
   wait_blocked "$attacker" 4

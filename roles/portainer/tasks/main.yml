@@ -58,13 +58,22 @@
     quiet: true
   when: portainer_traefik_middlewares | length > 0
 
-# Portainer bans after a burst of 10 and one login a second; one client must not
-# use up the total, or it could keep everyone else out.
+# The argument spec also takes y and t for true, which the bool filter reads as
+# false: the limit would be off without a word.
+- name: Check the login limit switch
+  ansible.builtin.assert:
+    that: portainer_login_limit | string | lower in ['true', 'false', 'yes', 'no', 'on', 'off', '1', '0']
+    fail_msg: portainer_login_limit must be true or false.
+    quiet: true
+
+# Portainer bans after a burst of 10 and one login a second. Traefik starts its
+# counts over when its configuration changes, so two full bursts must fit into
+# the 10. One client must not use up the total, or it could keep everyone out.
 - name: Check the login limit
   ansible.builtin.assert:
     that:
       - portainer_login_client_burst | int >= 1
-      - portainer_login_total_burst | int <= 8
+      - portainer_login_total_burst | int <= 5
       - portainer_login_total_burst | int <= portainer_login_total_interval | int
       - portainer_login_client_burst | int < portainer_login_total_burst | int
       - >-
@@ -72,7 +81,7 @@
         < portainer_login_client_interval | int
     fail_msg: >-
       portainer_login_client_burst must be at least 1 and smaller than
-      portainer_login_total_burst; portainer_login_total_burst at most 8 and at
+      portainer_login_total_burst; portainer_login_total_burst at most 5 and at
       most portainer_login_total_interval; portainer_login_client_burst times
       portainer_login_total_interval smaller than portainer_login_client_interval.
     quiet: true
