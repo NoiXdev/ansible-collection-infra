@@ -18,6 +18,7 @@ are on the documentation site.
 | Role | Purpose |
 |---|---|
 | `base` | Packages, time zone, unattended upgrades, swap, journald limit, sshd hardening |
+| `system_update` | Brings all packages up to date, with packages held for the run, and reboots when the host asks for it and it is allowed; waits for Docker afterwards and reports what changed |
 | `docker` | Docker CE with the compose plugin and a managed `daemon.json` |
 | `tailscale` | Tailscale node, optionally a subnet router |
 | `traefik` | Standalone Traefik with DNS-01 certificates (optionally an HTTP-01 resolver next to them), a Docker socket proxy and optional error pages; an optional dual-stack network (`traefik_network_ipv6_subnet`) so IPv6 clients reach Traefik with their real address |
@@ -31,7 +32,7 @@ are on the documentation site.
 | `listmonk` | listmonk newsletters with PostgreSQL, taking over an existing installation in place, with a database dump before every change and a restore when a change fails |
 | `paperless` | Paperless-ngx v3 with PostgreSQL, Tika and an SMB2+ scanner share behind Traefik, with a one-time import of an old installation, a dump and file snapshot before every update, and a rollback when an update fails |
 | `tandoor` | Tandoor Recipes 2 with PostgreSQL behind Traefik, with local or S3 media, invite-only users, a dump and media copy before every update, and a rollback when an update fails |
-| `n8n` | n8n 2 with PostgreSQL behind Traefik, in normal or queue mode, with the owner and the encryption key from variables, a dump and a copy of the n8n home before every update, and a rollback when an update fails |
+| `n8n` | n8n 2 with PostgreSQL behind Traefik, in normal or queue mode, with the owner and the encryption key from variables, a dump and a copy of the n8n home before every update, and a rollback when an update fails; Python and JavaScript Code nodes in external task runners on request (`n8n_runners`) |
 | `vaultwarden` | Vaultwarden, a password vault for the official Bitwarden apps, behind Traefik with SQLite or PostgreSQL (its own or yours), signups off, the admin page only with a hashed token, a backup before every update, and a rollback when an update fails |
 | `postal` | Postal, a mail delivery platform (sending through its API and SMTP), behind Traefik with a MariaDB container of its own or a MariaDB server of yours: the web interface on entrypoints of its own, SMTP with STARTTLS from Traefik's certificate, open and click tracking with customer tracking domains, optional spam and virus checks, single sign-on and log shipping, the DNS records to set, a takeover of an existing installation, a backup before every update and a rollback when an update fails |
 | `graylog` | Central log server: inputs for container and host logs on private or public addresses or a domain with TLS, retention, a backup before every update and a rollback when one fails |

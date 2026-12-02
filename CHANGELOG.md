@@ -41,6 +41,26 @@
   limiter; restarting Portainer lifts that ban. Scripts that log in with a password more often
   need an access token. With several default entrypoints in Traefik, set
   `portainer_traefik_entrypoint`: each entrypoint with settings of its own counts separately.
+- `n8n`: `n8n_runners` (default `false`) runs the Code nodes in external task runners. The n8n
+  image has no Python, so Python Code nodes need them. A container of `n8n_runners_image`
+  (default `docker.io/n8nio/runners`), always with the tag `n8n_version`, runs beside the main
+  instance (`runners`) and beside every worker (`runners-worker-N`), on the compose network only.
+  `n8n_runners_auth_token` is required then (at least 32 characters, a secret);
+  `n8n_runners_env` holds settings for the runner containers only. With the runners on,
+  `n8n_env` must not hold `N8N_RUNNERS_MODE`, `N8N_RUNNERS_AUTH_TOKEN`,
+  `N8N_RUNNERS_BROKER_LISTEN_ADDRESS` or `N8N_RUNNERS_BROKER_PORT`; the other `N8N_RUNNERS_*`
+  settings stay yours. The launcher configuration in the runners image rules what Code nodes may
+  import. Turning the runners on or off and every change of their settings is a reconfigure; an
+  update pulls their image before anything stops, and a rollback and `n8n_restore_interrupted`
+  bring them back with n8n. With `false` the compose file is the same as before.
+- `system_update`: new role that brings all packages of a host up to date (`system_update_upgrade`
+  `dist` or `safe`, `system_update_autoremove`), keeps the packages of `system_update_hold` at
+  their version for the run only, and reboots when `/var/run/reboot-required` exists
+  (`system_update_reboot`, `system_update_reboot_timeout`). After a reboot it waits for Docker when
+  that ran before (`system_update_wait_for_docker`). It waits for the locks of apt and dpkg
+  (`system_update_lock_timeout`) and ends with one report line per host, which names a pending
+  reboot that is switched off. Check mode refreshes the package lists, reports and changes nothing
+  else. Run it with `serial: 1`.
 
 ## 0.9.0 — 2026-12-01
 
