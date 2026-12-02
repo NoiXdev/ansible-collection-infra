@@ -1,0 +1,43 @@
+---
+argument_specs:
+  main:
+    short_description: Brings the packages of a host up to date and reboots it when needed
+    options:
+      system_update_upgrade:
+        type: str
+        description: >-
+          Upgrade mode, dist (may add and remove packages) or safe (removes
+          none; yes is the same).
+      system_update_autoremove:
+        type: bool
+        description: Remove packages that nothing needs any more.
+      system_update_hold:
+        type: list
+        elements: str
+        description: >-
+          Packages kept at their installed version for this run; those not held
+          before are released afterwards.
+      system_update_reboot:
+        type: bool
+        description: >-
+          Reboot when /var/run/reboot-required exists after the upgrade; false
+          reports the pending reboot.
+      system_update_reboot_timeout:
+        type: int
+        description: >-
+          Seconds the reboot may take until the host answers again, and then
+          until Docker does.
+      system_update_wait_for_docker:
+        type: bool
+        description: >-
+          After a reboot, wait until Docker answers, when docker.service was
+          running before it.
+      system_update_lock_timeout:
+        type: int
+        description: Seconds to wait for the locks of apt and dpkg.
+      system_update_reboot_command:
+        type: str
+        description: For the role's own tests only, the command that stands in for the reboot.
+      system_update_boot_time_command:
+        type: str
+        description: For the role's own tests only, the command that reads the boot ID.

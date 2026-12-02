@@ -1,0 +1,13 @@
+---
+# The packages this run holds, one per line, from before it holds them until
+# they are released: a run that was stopped in between leaves it, and the next
+# one releases them. Without it, that run would take them for holds of the
+# administrator's and keep them for good. Root, mode 0600.
+system_update_holds_file: /var/lib/noixdev-infra-system-update.holds
+# A Debian package name.
+system_update_package_pattern: '^[a-z0-9][a-z0-9+.-]+\Z'
+# The apt module's value.
+system_update_upgrade_mode: "{{ 'dist' if system_update_upgrade | string | lower == 'dist' else 'safe' }}"
+# Attempts, 10 seconds apart, of the commands that have no lock timeout of
+# their own.
+system_update_lock_retries: "{{ (system_update_lock_timeout | int / 10) | round(0, 'ceil') | int + 1 }}"

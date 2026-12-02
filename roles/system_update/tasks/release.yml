@@ -1,0 +1,31 @@
+---
+# Releases the packages of system_update_release and removes the state file.
+# No change of the run's: the holds were its own.
+
+# Only what is held: apt-mark refuses all of its arguments when it does not
+# know one, such as a package removed since a stopped run noted it.
+- name: Read the held packages
+  ansible.builtin.command:
+    argv: [apt-mark, showhold]
+  register: system_update_held
+  changed_when: false
+
+- name: Release the packages held for the run
+  ansible.builtin.command:
+    argv: "{{ ['apt-mark', 'unhold'] + (system_update_release | intersect(system_update_held.stdout_lines)) }}"
+  register: system_update_unhold
+  # dpkg --set-selections has no lock timeout of its own; its message is read
+  # below.
+  environment:
+    LC_ALL: C
+  until: system_update_unhold.rc == 0 or 'lock' not in system_update_unhold.stderr
+  retries: "{{ system_update_lock_retries }}"
+  delay: 10
+  changed_when: false
+  when: system_update_release | intersect(system_update_held.stdout_lines) | length > 0
+
+- name: Remove the list of the packages held for the run
+  ansible.builtin.file:
+    path: "{{ system_update_holds_file }}"
+    state: absent
+  changed_when: false
