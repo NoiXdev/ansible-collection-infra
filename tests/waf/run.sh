@@ -42,6 +42,16 @@ export ANSIBLE_COLLECTIONS_PATH="$tests/output:${ANSIBLE_COLLECTIONS_PATH:-$HOME
 
 fail() { echo "$*" >&2; exit 1; }
 
+# found <grep args>: grep -q for the end of a pipe. It reads its input to the
+# end: a "grep -q" that matches early makes the writer die of SIGPIPE, and
+# under pipefail the match would read as a miss.
+found() {
+  local rc=0
+  grep -q "$@" || rc=$?
+  cat >/dev/null
+  return "$rc"
+}
+
 # h <cmd...>: run in the test host; hi: the same with this script's stdin.
 h() { docker exec "$host" "$@"; }
 hi() { docker exec -i "$host" "$@"; }
@@ -130,7 +140,7 @@ start_host() {
     --tmpfs /run --tmpfs /run/lock -v /var/lib/docker -v /var/lib/containerd \
     --name "$host" ${noix_cache_run[@]+"${noix_cache_run[@]}"} "noixdev-infra-host:$ubuntu" >/dev/null
   noix_cache_host_setup "$host"
-  until (h systemctl is-system-running 2>/dev/null || true) | grep -Eq "running|degraded"; do sleep 1; done
+  until (h systemctl is-system-running 2>/dev/null || true) | found -E "running|degraded"; do sleep 1; done
   # The image's policy-rc.d (exit 101) keeps package scripts from starting
   # services; servers have none.
   h rm -f /usr/sbin/policy-rc.d
@@ -336,9 +346,9 @@ arrived_whole() {
   local sum size
   sum="$(h sha256sum "$3" | cut -d' ' -f1)"
   size="$(h stat -c %s "$3")"
-  recorded | grep -qF "$1 $2 HTTP/1.1 | " || { recorded >&2; fail "the backend did not get $1 $2"; }
-  recorded | grep -qF -- "$1 $2 HTTP/1.1 | curl" || fail "the backend got $1 $2 from another client"
-  recorded | grep -F "$1 $2 HTTP/1.1 | " | grep -qE " \| $sum \| $size\$" \
+  recorded | found -F "$1 $2 HTTP/1.1 | " || { recorded >&2; fail "the backend did not get $1 $2"; }
+  recorded | found -F -- "$1 $2 HTTP/1.1 | curl" || fail "the backend got $1 $2 from another client"
+  recorded | grep -F "$1 $2 HTTP/1.1 | " | found -E " \| $sum \| $size\$" \
     || { recorded >&2; fail "the body of $1 $2 did not arrive whole ($size bytes, sha256 $sum)"; }
 }
 recorder_ip() { h docker inspect -f '{{(index .NetworkSettings.Networks "proxy").IPAddress}}' waf-fixtures-recorder-1; }
@@ -438,19 +448,19 @@ test_traefik() {
   expect 403 block.test '/?exec=/bin/bash'
   expect 403 block.test / -A Nikto
   expect 403 block.test '/?file=../../etc/passwd'
-  recorded | grep -q '^GET / HTTP/1.1 | ' || fail "the backend of block.test saw no request"
-  if recorded | grep -Eq 'exec=|etc/passwd|Nikto'; then
+  recorded | found '^GET / HTTP/1.1 | ' || fail "the backend of block.test saw no request"
+  if recorded | found -E 'exec=|etc/passwd|Nikto'; then
     recorded >&2
     fail "the backend of block.test saw an attack"
   fi
   for id in 932160 913100 930120; do
-    audit | grep -qF "\"$id\"" || { audit >&2; fail "the audit log lacks rule $id"; }
+    audit | found -F "\"$id\"" || { audit >&2; fail "the audit log lacks rule $id"; }
   done
   # Traefik replaces a client's X-Forwarded-For; the WAF believes only Traefik's.
   expect 403 block.test '/?exec=/bin/bash' -H 'X-Forwarded-For: 203.0.113.9'
   [ "$(direct block.test '/?exec=/bin/bash' -H 'X-Forwarded-For: 203.0.113.9')" = 403 ] \
     || fail "a direct attack was not refused"
-  if audit | grep -qF 203.0.113.9; then fail "the WAF believed a client's X-Forwarded-For"; fi
+  if audit | found -F 203.0.113.9; then fail "the WAF believed a client's X-Forwarded-For"; fi
 
   echo "-- an attack after a thousand arguments, malformed multipart bodies"
   # ModSecurity inspects no argument past SecArgumentsLimit (1000): so many
@@ -468,13 +478,13 @@ test_traefik() {
     '--NOIX\r\nContent-Disposition: form-data; name="a\r\n\r\nb\r\n--NOIX--\r\n'; do
     [ "$(multipart multipart-bad "$body")" = 400 ] || fail "a malformed multipart body was not refused: $body"
   done
-  if recorded | grep -Eq '/padded|multipart-bad'; then
+  if recorded | found -E '/padded|multipart-bad'; then
     recorded >&2
     fail "a padded request or a malformed multipart body reached the backend"
   fi
-  recorded | grep -qF 'POST /multipart-ok HTTP/1.1' || fail "the well-formed multipart body did not arrive"
+  recorded | found -F 'POST /multipart-ok HTTP/1.1' || fail "the well-formed multipart body did not arrive"
   for id in 5099907 5099908; do
-    audit | grep -qF "\"$id\"" || { audit >&2; fail "the audit log lacks rule $id"; }
+    audit | found -F "\"$id\"" || { audit >&2; fail "the audit log lacks rule $id"; }
   done
 
   echo "-- inspected bodies reach the backend whole: small, 3 MiB, chunked"
@@ -499,7 +509,7 @@ test_traefik() {
     -H 'Transfer-Encoding: chunked' --data-binary '{"exec": "/bin/bash"}'
   expect 400 block.test /broken-json -X POST -H 'Content-Type: application/json' -H 'Expect:' \
     --data-binary '{"a": '
-  if recorded | grep -Eq '/json-attack|/chunked-attack|/broken-json'; then
+  if recorded | found -E '/json-attack|/chunked-attack|/broken-json'; then
     recorded >&2
     fail "an attack or a broken body in JSON reached the backend"
   fi
@@ -535,7 +545,7 @@ test_traefik() {
   expect 200 detect.test '/?file=../../etc/passwd'
   [ "$(audit_lines)" -ge $((before + 3)) ] || { audit >&2; fail "detect.test's attacks were not logged"; }
   expect 200 detect.test "/padded?$(padded exec=/bin/bash)"
-  audit | grep -F '"/padded?' | grep -qF '"5099907"' || { audit >&2; fail "detect.test's padded request was not logged"; }
+  audit | grep -F '"/padded?' | found -F '"5099907"' || { audit >&2; fail "detect.test's padded request was not logged"; }
 
   echo "-- a detect site: uploads larger than the WAF's memory pass whole, and are logged"
   # 300 MiB, with a length and chunked. ModSecurity would read such a body
@@ -559,7 +569,7 @@ test_traefik() {
   echo "-- a registry: an uninspected upload path, the rest inspected"
   h sh -c 'head -c 20971520 /dev/zero >/tmp/blob'
   expect 200 registry.test /v2/x/blobs/uploads/1 -X PATCH -H 'Content-Type: application/octet-stream' --data-binary @/tmp/blob
-  recorded | grep -q '^PATCH /v2/x/blobs/uploads/1 HTTP/1.1 | .* | 20971520$' \
+  recorded | found '^PATCH /v2/x/blobs/uploads/1 HTTP/1.1 | .* | 20971520$' \
     || { recorded >&2; fail "the backend did not get the whole upload"; }
   expect 403 registry.test '/v2/../?exec=/bin/bash' --path-as-is
   [ "$(direct registry.test '/v2/../?exec=/bin/bash' --path-as-is)" = 403 ] || fail "/v2/../ carried the bypass"
@@ -675,7 +685,7 @@ report_site() {
 reported() {
   local site="$1" id="$2"
   shift 2
-  report_site "$site" "$@" | grep -Eq "^  $id [0-9]+ " || { report "$@" >&2; fail "the report lacks rule $id for site $site"; }
+  report_site "$site" "$@" | found -E "^  $id [0-9]+ " || { report "$@" >&2; fail "the report lacks rule $id for site $site"; }
 }
 
 # The report scenario: the traefik scenario's sites (detect in mode detect
@@ -719,7 +729,7 @@ test_report() {
     --data-binary @/tmp/heavy
   expect 200 registry.test /v2/x/blobs/uploads/2 -X PATCH -H 'Content-Type: application/octet-stream' \
     --data-binary @/tmp/heavy
-  if recorded | grep -Eq '^POST /upload|/in-header'; then
+  if recorded | found -E '^POST /upload|/in-header'; then
     recorded >&2
     fail "the backend of block.test got a refused request"
   fi
@@ -727,11 +737,11 @@ test_report() {
   echo "-- the report per site"
   reported detect 932160 --since 10m detect
   reported bulk 5099903 --since 10m bulk
-  if report --since 10m detect | grep -q '^site block '; then
+  if report --since 10m detect | found '^site block '; then
     report --since 10m detect >&2
     fail "the report for site detect lists site block"
   fi
-  report_site detect --since 10m detect | grep -qF 'GET /search?exec=/bin/bash' \
+  report_site detect --since 10m detect | found -F 'GET /search?exec=/bin/bash' \
     || { report --since 10m detect >&2; fail "the report lacks an example URI"; }
   reported detect 932160 --since 10m
   reported block 949110 --since 10m
@@ -951,14 +961,14 @@ test_plugins() {
   expect 200 plain.test '/?noixprobe=hello'
   expect 200 plain.test '/?noixafter=1'
   [ "$(direct unknown.test '/?noixprobe=hello')" = 421 ] || fail "an unknown host did not answer 421"
-  if audit | grep -F '"hostname":"plain.test"' | grep -F 'noixprobe=hello' | grep -qF '"9590010"'; then
+  if audit | grep -F '"hostname":"plain.test"' | grep -F 'noixprobe=hello' | found -F '"9590010"'; then
     audit >&2
     fail "rule 9590010 ran for a site without noix-test"
   fi
   # nginx answers an unknown Host before ModSecurity runs: the backstop rule
   # is checked in the settings.
   h grep -F 'id:5099912,' /opt/waf/modsecurity.conf | grep -F 'ctl:ruleRemoveById=9508097-9508992' \
-    | grep -qF 'ctl:ruleRemoveById=9590001-9590020' || fail "rule 5099912 does not remove every plugin's rules"
+    | found -F 'ctl:ruleRemoveById=9590001-9590020' || fail "rule 5099912 does not remove every plugin's rules"
 
   echo "-- a plugin rule never sees a credential"
   expect 200 own.test '/?mark=ownsecret' -H 'X-Secret-Token: tokenvalue123'
@@ -967,19 +977,19 @@ test_plugins() {
   # A credential cookie on a request that logs an event (9590010, own.test's
   # greeting hi): the event is logged, the cookie's value is not.
   expect 403 own.test '/?noixprobe=hi&mark=owncookie' -H 'Cookie: session=cookievalue123'
-  audit | grep -qF 'mark=owncookie' || { audit >&2; fail "the request with a credential cookie logged no event"; }
-  if audit | grep -qF cookievalue123; then audit >&2; fail "the WAF's log holds a credential cookie"; fi
+  audit | found -F 'mark=owncookie' || { audit >&2; fail "the request with a credential cookie logged no event"; }
+  if audit | found -F cookievalue123; then audit >&2; fail "the WAF's log holds a credential cookie"; fi
   # The credential exclusion keeps 9590011 from ever matching a credential
   # header; 9590012 (phase 1, any X-Noix-Mark header) shows the phase 1 rules:
   # logged for the site that lists the plugin, removed for one that does not.
-  if audit | grep -F 'mark=ownsecret' | grep -qF '"9590011"'; then
+  if audit | grep -F 'mark=ownsecret' | found -F '"9590011"'; then
     audit >&2
     fail "rule 9590011 matched a credential header"
   fi
   expect 200 own.test '/?mark=ownmark' -H 'X-Noix-Mark: 1'
   expect 200 plain.test '/?mark=plainmark' -H 'X-Noix-Mark: 1'
-  audit | grep -F 'mark=ownmark' | grep -qF '"9590012"' || { audit >&2; fail "rule 9590012 did not run for own.test"; }
-  if audit | grep -F 'mark=plainmark' | grep -qF '"9590012"'; then
+  audit | grep -F 'mark=ownmark' | found -F '"9590012"' || { audit >&2; fail "rule 9590012 did not run for own.test"; }
+  if audit | grep -F 'mark=plainmark' | found -F '"9590012"'; then
     audit >&2
     fail "phase 1 rule 9590012 ran for a site without noix-test"
   fi
@@ -1072,11 +1082,11 @@ stop_recorder() {
 host_recorded() { h cat "/tmp/recorder-$1.log"; }
 # got_request <name> <path>: the recorder got GET <path>.
 got_request() {
-  host_recorded "$1" | grep -qF "GET $2 HTTP/1.1 | " || { host_recorded "$1" >&2; fail "the recorder $1 did not get $2"; }
+  host_recorded "$1" | found -F "GET $2 HTTP/1.1 | " || { host_recorded "$1" >&2; fail "the recorder $1 did not get $2"; }
 }
 # no_request <name> <text>: no request line the recorder got holds the text.
 no_request() {
-  if host_recorded "$1" | cut -d'|' -f1 | grep -qF -- "$2"; then
+  if host_recorded "$1" | cut -d'|' -f1 | found -F -- "$2"; then
     host_recorded "$1" >&2
     fail "the recorder $1 got a request with $2"
   fi
@@ -1168,10 +1178,10 @@ host_nginx() {
   # no app, and no rule of the WAF matches it (the first run's probe, before
   # the inner listener exists, is logged with its 502 and the site rule
   # 5099906 alone).
-  if php_log | grep -qF noix-front-probe; then fail "the WAF probe reached PHP"; fi
+  if php_log | found -F noix-front-probe; then fail "the WAF probe reached PHP"; fi
   got="$(audit | grep -F noix-front-probe | grep -o '"ruleId":"[0-9]*"' | grep -v '"5099906"' || true)"
   [ -z "$got" ] || { audit >&2; fail "a WAF rule matched its probe: $got"; }
-  if audit | grep -F noix-front-probe | grep -qF '"http_code":403'; then audit >&2; fail "the WAF refused its probe"; fi
+  if audit | grep -F noix-front-probe | found -F '"http_code":403'; then audit >&2; fail "the WAF refused its probe"; fi
 
   echo "-- app: PHP behind the WAF sees the client, not the loopback, and an attack never reaches it"
   got="$(site app.test / -H 'X-Forwarded-For: 203.0.113.9')"
@@ -1180,8 +1190,8 @@ host_nginx() {
   [ "$got" = "$(printf '{"remote_addr":"%s","https":"on","server_port":"443"}\n\n200' "$client")" ] || fail "secure answered: $got"
   site_expect 403 app.test '/?exec=/bin/bash'
   site_expect 403 secure.test '/?exec=/bin/bash'
-  php_log | grep -qF 'noix-app /' || { php_log >&2; fail "the PHP log lacks app's requests"; }
-  if php_log | grep -qF 'exec='; then php_log >&2; fail "an attack reached PHP"; fi
+  php_log | found -F 'noix-app /' || { php_log >&2; fail "the PHP log lacks app's requests"; }
+  if php_log | found -F 'exec='; then php_log >&2; fail "an attack reached PHP"; fi
   reported app 932160 --since 10m
 
   echo "-- a streamed answer passes the front hop unbuffered"
@@ -1240,7 +1250,7 @@ host_nginx() {
   got="$(site app.test /sub -o /dev/null -D - | tr -d '\r')"
   grep -q '^HTTP/1.1 301 ' <<<"$got" || fail "app.test/sub did not redirect: $got"
   grep -qi '^Location: ' <<<"$got" || fail "app.test/sub has no Location: $got"
-  if grep -i '^Location: ' <<<"$got" | grep -qF 8931; then fail "the redirect names the inner port: $got"; fi
+  if grep -i '^Location: ' <<<"$got" | found -F 8931; then fail "the redirect names the inner port: $got"; fi
   before="$(log_lines /var/log/nginx/app.access.log) $(log_lines /var/log/nginx/proxied.access.log) $(log_lines /var/log/nginx/access.log)"
   site_expect 200 app.test /once
   site_expect 403 app.test '/once?exec=/bin/bash'
@@ -1263,7 +1273,7 @@ host_nginx() {
   echo "-- the WAF stopped: 502 from nginx, never PHP, and nginx runs are refused before any change"
   h docker stop "$waf" >/dev/null
   site_expect 502 app.test /while-down
-  if php_log | grep -qF /while-down; then fail "app reached PHP without the WAF"; fi
+  if php_log | found -F /while-down; then fail "app reached PHP without the WAF"; fi
   nginx_refused nginx-no-waf 'nginx: nginx_sites entries app, secure, proxied set waf, but the WAF does not answer on http://127.0.0.1:8930/'
   [ "$(nginx_state)" = "$state" ] || fail "the refused nginx run changed nginx's files"
   converge "${nginx_args[@]}"
@@ -1322,7 +1332,7 @@ test_host() {
   echo "-- the client's address from the X-Forwarded-For of 127.0.0.1"
   # Recursive: the loopback's own entries are skipped.
   expect 403 static.test ':8930/?exec=/bin/bash&xff=1' -H 'X-Forwarded-For: 198.51.100.7, 127.0.0.1'
-  audit | grep -F 'xff=1' | grep -qF '"client_ip":"198.51.100.7"' \
+  audit | grep -F 'xff=1' | found -F '"client_ip":"198.51.100.7"' \
     || { audit >&2; fail "ModSecurity did not see the client's address"; }
 
   echo "-- a fallback while the backend does not answer, never on a status it answers"
