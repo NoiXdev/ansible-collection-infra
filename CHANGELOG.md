@@ -27,6 +27,18 @@
   address is not banned. The files are written on every host with
   the crowdsec role, also without HTTP logs (they then never fire); an empty list removes them.
   Malformed entries are refused before the role changes the host.
+- `portainer`: logins are limited in Traefik, per client and in total (`portainer_login_limit`,
+  default `true`, with `portainer_host`). Portainer's own limiter (10 logins at once, then one a
+  second, else 403 for an hour) sees Traefik's address for every client, so one client could lock
+  everyone out. Now a client (an IPv4 address or an IPv6 /64) gets 3 logins at once and then one
+  every 30 seconds (`portainer_login_client_burst`, `portainer_login_client_interval`), all
+  clients together 4 and then one every 5 seconds (`portainer_login_total_burst`,
+  `portainer_login_total_interval`); beyond that the answer is 429. The UI, logout and requests
+  with an access token are not limited. Values that would let one client use up the total, or
+  Portainer's own limiter trigger, are refused before the role changes the host. On the next run
+  Portainer is recreated once for its new labels. Scripts that log in with a password more often
+  need an access token. With several default entrypoints in Traefik, set
+  `portainer_traefik_entrypoint`: each entrypoint with settings of its own counts separately.
 
 ## 0.9.0 — 2026-12-01
 
