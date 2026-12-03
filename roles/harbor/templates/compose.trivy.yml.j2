@@ -1,6 +1,8 @@
 # {{ ansible_managed }}
-# As compose.override.yml, for the service that exists only with Trivy; used
-# only when the installer's docker-compose.yml has it.
+# As compose.override.yml, for the service that exists only with Trivy. Without
+# the service in the installer's docker-compose.yml, compose refuses this file:
+# the role uses it with harbor_trivy (its prepare just ran with the same
+# choice), harbor-restore when docker-compose.yml has the service.
 services:
   trivy-adapter:
     logging: !reset null

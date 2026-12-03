@@ -187,6 +187,12 @@ hx sh -c 'grep -qx "from: v2.15.4" /opt/harbor/upgrade-failed && grep -qx "to: v
 expect_in_log upgrade-failed "$failed_backup"
 expect_in_log upgrade-failed "harbor-restore"
 no_harbor_running || fail "Harbor still runs after the failed upgrade"
+[ "$(hx stat -c %a /opt/harbor/upgrade-failed.log)" = 600 ] || fail "the failed upgrade kept no logs with mode 0600"
+# restart: always starts stopped containers again at boot.
+docker restart "$host" >/dev/null
+until docker exec "$host" docker info >/dev/null 2>&1; do sleep 1; done
+sleep 10
+no_harbor_running || fail "a reboot started Harbor after the failed upgrade"
 expect_installed v2.15.4
 
 echo "== a run with the marker must fail at once"

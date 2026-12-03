@@ -5,7 +5,8 @@
 # Order: fetch the new installer (a failure leaves the running Harbor alone)
 # -> write the marker -> stop all but the database -> back up -> stop the
 # database -> prepare and start the new version -> remove the marker. From the
-# marker on, a failure stops Harbor and keeps the marker; every later run
+# marker on, a failure stops Harbor (after the backup: removes its containers,
+# which would come back with a reboot) and keeps the marker; every later run
 # refuses until harbor-restore (or the owner) removes it.
 - name: Fetch the new Harbor installer and render its configuration
   ansible.builtin.include_tasks: fetch.yml
@@ -98,9 +99,24 @@
         state: absent
 
   rescue:
+    # The containers go away with the next task, and their logs with them.
+    - name: Keep the logs of the failed upgrade
+      ansible.builtin.shell:
+        cmd: >-
+          umask 077 && docker compose --project-name harbor logs --no-color --timestamps --tail 5000
+          >{{ (harbor_dir ~ '/upgrade-failed.log') | quote }} 2>&1
+      changed_when: true
+      failed_when: false
+      when: harbor_upgrade_backup_done
+
+    # Harbor's containers have restart: always, so Docker starts stopped ones
+    # again at boot. After the backup that must not happen: the database may be
+    # half-migrated, and harbor-restore would drop what is pushed meanwhile.
+    # harbor-restore creates them anew. Without a backup nothing was touched,
+    # and a retry needs the containers.
     - name: Stop Harbor after the failed upgrade
       ansible.builtin.command:
-        cmd: docker compose --project-name harbor stop
+        cmd: docker compose --project-name harbor {{ 'down' if harbor_upgrade_backup_done else 'stop' }}
       register: harbor_upgrade_rescue_stop
       changed_when: true
       failed_when: false
@@ -130,6 +146,7 @@
           {% endif %}
           {{ harbor_dir }}/upgrade-failed blocks every run of the role.
           {% if harbor_upgrade_backup_done %}
+          The last logs of its containers are in {{ harbor_dir }}/upgrade-failed.log.
           The database may be half-migrated. Restore the backup taken before the
           upgrade with `harbor-restore {{ harbor_upgrade_backup }}` (it starts
           Harbor {{ harbor_installed_version }} and removes the marker), then fix the

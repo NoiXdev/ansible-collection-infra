@@ -6,9 +6,14 @@
   syslog driver, and Docker does not retry a container whose driver cannot reach `harbor-log`
   yet, so Harbor could stay down until someone started it. The role removes the driver: the
   containers log through the Docker daemon's default driver and limits (`docker logs harbor-core`).
-  `harbor_log_dir` stays, but gets no new component logs. The next run recreates the Harbor
-  containers once. Until then, `docker compose --project-name harbor start` brings a Harbor back
+  The `docker` role's default keeps 5 x 20 MB per container; a daemon without limits keeps
+  everything, so set some. A default driver that needs a remote or local service at the start of a
+  container (syslog or fluentd over TCP) can bring the problem back. `harbor_log_dir` stays, but gets no
+  new component logs. The next run recreates the Harbor containers once. Until then, `docker compose --project-name harbor start` brings a Harbor back
   that a reboot left down.
+- `harbor`: an upgrade that fails after its backup removes the Harbor containers instead of only
+  stopping them, so that a reboot does not start a half-migrated Harbor; `harbor-restore` creates
+  them again. Their last logs are kept in `harbor_dir/upgrade-failed.log` (mode `0600`).
 
 ## 0.10.0 — 2026-12-02
 

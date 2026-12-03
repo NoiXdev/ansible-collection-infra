@@ -104,9 +104,9 @@
 
     - name: Read the log drivers of the Harbor containers
       ansible.builtin.command:
-        argv: >-
-          {{ ['docker', 'inspect', '--format', '{% raw %}{{.Name}} {{.HostConfig.LogConfig.Type}}{% endraw %}']
-             + harbor_containers.stdout_lines }}
+        argv: "{{ ['docker', 'inspect', '--format', log_format] + harbor_containers.stdout_lines }}"
+      vars:
+        log_format: "{% raw %}{{.Name}} {{.HostConfig.LogConfig.Type}}{% endraw %}"
       register: harbor_log_drivers
       changed_when: false
 
@@ -114,5 +114,6 @@
       ansible.builtin.assert:
         that:
           - harbor_log_drivers.stdout_lines | length >= 8
-          - harbor_log_drivers.stdout_lines | select('search', ' syslog$') | list | length == 0
+          # Every line, so that an unexpected output fails too.
+          - harbor_log_drivers.stdout_lines | reject('match', '^/[a-z-]+ (json-file|local)$') | list | length == 0
         fail_msg: "{{ harbor_log_drivers.stdout_lines }}"

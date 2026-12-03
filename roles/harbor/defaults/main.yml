@@ -11,7 +11,7 @@ harbor_installer_url: ""
 harbor_installer_checksum: ""
 
 # Everything Harbor needs lives below harbor_dir: installers, harbor.yml,
-# the compose override and (by default) the data volume.
+# the compose overrides and (by default) the data volume.
 harbor_dir: /opt/harbor
 harbor_data_dir: "{{ harbor_dir }}/data"
 # Backups (mode 0700): one timestamped directory per upgrade, taken by
