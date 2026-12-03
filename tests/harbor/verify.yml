@@ -93,3 +93,26 @@
       ansible.builtin.assert:
         that: harbor_ports.stdout_lines | select('match', '^nginx\\s*$') | list | length == 1
         fail_msg: "{{ harbor_ports.stdout_lines }}"
+
+    # Docker does not retry a container whose syslog driver cannot reach
+    # harbor-log, so such a Harbor stays down after a reboot.
+    - name: List the Harbor containers
+      ansible.builtin.command:
+        cmd: docker ps --all --quiet --filter label=com.docker.compose.project=harbor
+      register: harbor_containers
+      changed_when: false
+
+    - name: Read the log drivers of the Harbor containers
+      ansible.builtin.command:
+        argv: >-
+          {{ ['docker', 'inspect', '--format', '{% raw %}{{.Name}} {{.HostConfig.LogConfig.Type}}{% endraw %}']
+             + harbor_containers.stdout_lines }}
+      register: harbor_log_drivers
+      changed_when: false
+
+    - name: Check that no Harbor container logs to syslog
+      ansible.builtin.assert:
+        that:
+          - harbor_log_drivers.stdout_lines | length >= 8
+          - harbor_log_drivers.stdout_lines | select('search', ' syslog$') | list | length == 0
+        fail_msg: "{{ harbor_log_drivers.stdout_lines }}"

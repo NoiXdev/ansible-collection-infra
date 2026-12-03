@@ -21,7 +21,8 @@ harbor_data_dir: "{{ harbor_dir }}/data"
 # timestamped directories are kept; latest is never pruned.
 harbor_backup_dir: "{{ harbor_dir }}/backups"
 harbor_backups_keep: 3
-# Component logs written by Harbor's log container.
+# Mounted into Harbor's log container. The components log through Docker
+# (docker logs), so nothing new is written there.
 harbor_log_dir: /var/log/harbor
 harbor_log_level: info
 

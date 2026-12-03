@@ -56,6 +56,16 @@ grep -Eq 'changed=0 +unreachable=0 +failed=0' "$out/harbor-idempotence.log" \
 echo "== verify"
 play "$here/verify.yml"
 
+echo "== Harbor comes back after a reboot"
+# The host's Docker daemon stops and starts every container, as a reboot does.
+# Nothing else starts Harbor: not the role, not compose.
+docker restart "$host" >/dev/null
+until docker exec "$host" docker info >/dev/null 2>&1; do sleep 1; done
+play "$here/verify.yml" -e verify_push=false -e '{"harbor_wait_timeout": 300}'
+play "$here/converge.yml" | tee "$out/harbor-reboot.log"
+grep -Eq 'changed=0 +unreachable=0 +failed=0' "$out/harbor-reboot.log" \
+  || { echo "a converge after the reboot changed something" >&2; exit 1; }
+
 echo "== invalid harbor settings must fail"
 if play "$here/converge.yml" -e harbor_dir=/opt/harbor-invalid -e harbor_admin_password=short \
   >"$out/harbor-invalid.log" 2>&1; then
@@ -165,7 +175,9 @@ hx sh -c 'mkdir -p /opt/harbor/installer/v2.15.99 \
   && cp /opt/harbor/installer/v2.15.4/harbor.yml.tmpl /opt/harbor/installer/v2.15.99/ \
   && printf "#!/bin/sh\necho simulated prepare failure >&2\nexit 1\n" >/opt/harbor/installer/v2.15.99/prepare \
   && chmod 0755 /opt/harbor/installer/v2.15.99/prepare'
-play_fails upgrade-failed "$here/converge.yml" -e harbor_version=v2.15.99
+# It also switches Trivy on, so the overrides name a service that v2.15.4's
+# compose file does not have; harbor-restore below must cope with that.
+play_fails upgrade-failed "$here/converge.yml" -e harbor_version=v2.15.99 -e harbor_trivy=true
 hx test -e /opt/harbor/upgrade-failed || fail "the failed upgrade left no marker"
 failed_backup="$(hx sed -n 's/^backup: *//p' /opt/harbor/upgrade-failed)"
 [ -n "$failed_backup" ] || fail "the marker names no backup"
@@ -210,6 +222,16 @@ hx /usr/local/sbin/harbor-restore "$failed_backup"
 hx test ! -e /opt/harbor/upgrade-failed || fail "harbor-restore left the marker"
 hx test ! -e /opt/harbor/data/database/pg99 || fail "harbor-restore left the stale cluster"
 [ "$(hx stat -c %a /opt/harbor/data/secret/keys)" = 755 ] || fail "harbor-restore did not restore the secret modes"
+play "$here/verify.yml" -e harbor_version=v2.15.4 -e verify_push=false
+
+echo "== Trivy on and off"
+# The restore ran prepare with the Trivy choice of the failed upgrade.
+[ "$(hx docker inspect --format '{{.State.Status}}' trivy-adapter)" = running ] || fail "trivy-adapter does not run"
+expect_idempotent -e harbor_version=v2.15.4 -e harbor_trivy=true
+play "$here/converge.yml" -e harbor_version=v2.15.4
+if hx docker inspect trivy-adapter >/dev/null 2>&1; then
+  fail "trivy-adapter is still there without harbor_trivy"
+fi
 play "$here/verify.yml" -e harbor_version=v2.15.4 -e verify_push=false
 expect_idempotent -e harbor_version=v2.15.4
 

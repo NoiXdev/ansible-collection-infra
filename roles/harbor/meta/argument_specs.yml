@@ -35,7 +35,9 @@ argument_specs:
         description: Number of pre-upgrade backups kept after a successful upgrade.
       harbor_log_dir:
         type: path
-        description: Directory Harbor's log container writes the component logs to.
+        description: >-
+          Directory mounted into Harbor's log container. The components log through
+          Docker, so nothing new is written there.
       harbor_log_level:
         type: str
         choices: [debug, info, warning, error, fatal]

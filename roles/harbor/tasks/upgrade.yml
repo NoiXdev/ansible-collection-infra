@@ -36,7 +36,8 @@
       changed_when: false
 
     # No pushes or jobs can land between the dump and the stop. log stays up:
-    # every Harbor container, harbor-db too, logs through it.
+    # containers an earlier release of the role created, harbor-db too, log
+    # through it and need it to start.
     - name: Stop Harbor except its database
       ansible.builtin.command:
         argv: "{{ ['docker', 'compose', '--project-name', 'harbor', 'stop'] + harbor_upgrade_stop }}"

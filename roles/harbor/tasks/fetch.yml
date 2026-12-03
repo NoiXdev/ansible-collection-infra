@@ -68,13 +68,14 @@
   no_log: true
   register: harbor_config
 
-- name: Write the compose override
+- name: Write the compose overrides
   ansible.builtin.template:
-    src: compose.override.yml.j2
-    dest: "{{ harbor_dir }}/compose.override.yml"
+    src: "{{ item }}.j2"
+    dest: "{{ harbor_dir }}/{{ item }}"
     owner: root
     group: root
     mode: "0644"
+  loop: [compose.override.yml, compose.trivy.yml]
 
 # Holds the pre-upgrade backups and harbor-backup's latest: database dumps and
 # Harbor's secret key.

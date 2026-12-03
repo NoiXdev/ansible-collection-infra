@@ -55,11 +55,19 @@ for f in docker-compose.yml harbor.yml prepare; do
   [ -e "$installer/$f" ] || die "$installer/$f is missing; run the role with harbor_version $installed first"
 done
 override="$harbor_dir/compose.override.yml"
-[ -f "$override" ] || die "$override is missing; run the role first"
+trivy_override="$harbor_dir/compose.trivy.yml"
+for f in "$override" "$trivy_override"; do
+  [ -f "$f" ] || die "$f is missing; run the role first"
+done
 
+# Looked up on every call: prepare, below, can add or drop trivy-adapter, and
+# an override of a service the file does not have is an error.
 compose() {
-  docker compose --project-name harbor --project-directory "$installer" \
-    --file "$installer/docker-compose.yml" --file "$override" "$@"
+  local files=(--file "$installer/docker-compose.yml" --file "$override")
+  if grep -qE '^  trivy-adapter:' "$installer/docker-compose.yml"; then
+    files+=(--file "$trivy_override")
+  fi
+  docker compose --project-name harbor --project-directory "$installer" "${files[@]}" "$@"
 }
 # Over TCP, as harbor-db's own healthcheck: the temporary server that runs the
 # init scripts of a fresh cluster listens on the socket only, so this answers
@@ -82,7 +90,8 @@ mapfile -t stray < <(grep -vx -e postgresql -e log <<<"$running" | grep -vxF -f 
 
 touched=1
 step "stopping Harbor except its database"
-# log stays up: every Harbor container, harbor-db too, logs through it.
+# log stays up: containers an earlier release of the role created, harbor-db
+# too, log through it and need it to start.
 compose stop "${services[@]}"
 if [ -n "${stray[*]:-}" ]; then
   docker compose --project-name harbor stop "${stray[@]}"

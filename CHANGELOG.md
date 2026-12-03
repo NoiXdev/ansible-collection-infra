@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `harbor`: Harbor comes back after a reboot. Its compose file gives every service but `log` the
+  syslog driver, and Docker does not retry a container whose driver cannot reach `harbor-log`
+  yet, so Harbor could stay down until someone started it. The role removes the driver: the
+  containers log through the Docker daemon's default driver and limits (`docker logs harbor-core`).
+  `harbor_log_dir` stays, but gets no new component logs. The next run recreates the Harbor
+  containers once. Until then, `docker compose --project-name harbor start` brings a Harbor back
+  that a reboot left down.
+
 ## 0.10.0 — 2026-12-02
 
 - `traefik`: `traefik_network_ipv6_subnet` (default empty) gives the shared network an IPv6

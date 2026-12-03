@@ -1,8 +1,18 @@
 # {{ ansible_managed }}
 # Merged over the docker-compose.yml that prepare generates: Harbor's nginx
 # (service proxy) publishes no host port and is reached through Traefik.
+#
+# logging: Harbor gives every service but log the syslog driver, which needs
+# the running harbor-log when a container starts. At boot Docker starts them
+# together and does not retry after that error, so Harbor stayed down. Without
+# it the daemon's default driver applies. trivy-adapter: compose.trivy.yml.
 services:
+{% for service in ['registry', 'registryctl', 'postgresql', 'core', 'portal', 'jobservice', 'redis'] %}
+  {{ service }}:
+    logging: !reset null
+{% endfor %}
   proxy:
+    logging: !reset null
     ports: !reset []
     networks:
       - traefik

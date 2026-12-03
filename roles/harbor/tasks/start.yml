@@ -35,9 +35,9 @@
   community.docker.docker_compose_v2:
     project_src: "{{ harbor_installer_dir }}"
     project_name: harbor
-    files:
-      - docker-compose.yml
-      - "{{ harbor_dir }}/compose.override.yml"
+    files: >-
+      {{ ['docker-compose.yml', harbor_dir ~ '/compose.override.yml']
+         + ([harbor_dir ~ '/compose.trivy.yml'] if harbor_trivy | bool else []) }}
     state: present
     pull: missing
     # prepare rewrote the mounted configuration files, which compose cannot see.
