@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- `garage` (new): Garage, an S3-compatible object store, as a single node behind Traefik.
+  `garage_version` (`v2.6.0`, v2.5.0 or newer within v2), `garage_image` (`dxflrs/garage`),
+  `garage_dir` (`/opt/garage`), `garage_data_dir` (`/srv/garage/data`), `garage_meta_dir`
+  (`/srv/garage/meta`), `garage_db_engine` (`lmdb` or `sqlite`, fixed once installed),
+  `garage_rpc_secret` and `garage_admin_token` (required), `garage_region` (`garage`),
+  `garage_zone` (`dc1`), `garage_capacity` (empty: the size of the data partition; a weight,
+  not a quota), `garage_hostname` and `garage_traefik_entrypoints` (required),
+  `garage_traefik_network` (`proxy`), `garage_traefik_middlewares` (`[]`),
+  `garage_traefik_priority` (`100`), `garage_ui_hostname` (empty: no router for the web
+  interface), `garage_traefik_ui_entrypoints` (required with it, no fallback),
+  `garage_traefik_ui_middlewares` (`[]`), `garage_admin_local_port` (`3903`, on `127.0.0.1` for
+  the role's calls), `garage_metadata_snapshot_interval` (`6h`), `garage_buckets` and
+  `garage_keys` (`[]`), `garage_backups_keep` (`3`), `garage_health_timeout` (`120`). Buckets get
+  their quotas exactly, keys exactly their permissions on the buckets in `garage_buckets`;
+  buckets and keys made by hand or through S3 are left alone. A changed key secret, an absent
+  bucket with objects, a downgrade and v3 are refused before any change. An update backs up
+  the metadata and rolls back when the new version does not become healthy.
 - `harbor`: Harbor comes back after a reboot. Its compose file gives every service but `log` the
   syslog driver, and Docker does not retry a container whose driver cannot reach `harbor-log`
   yet, so Harbor could stay down until someone started it. The role removes the driver: the
