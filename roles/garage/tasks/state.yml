@@ -1,0 +1,115 @@
+---
+# Reads the host and sets garage_state: install (no Garage), reconfigure (the
+# compose file or garage.toml differs from the settings, or a restart is
+# pending) or noop. Also sets garage_installed_version (the tag of the compose
+# file on disk), garage_running and garage_config_changed. Changes nothing;
+# refuses an installation laid out otherwise than the role expects and a
+# change of the metadata engine.
+
+- name: Read the compose file
+  ansible.builtin.slurp:
+    src: "{{ garage_compose_file }}"
+  register: garage_compose_read
+  failed_when: false
+
+# It holds the secrets: read and compared without printing it.
+- name: Read garage.toml
+  ansible.builtin.slurp:
+    src: "{{ garage_config_file }}"
+  register: garage_config_read
+  failed_when: false
+  no_log: true
+
+- name: Look for a pending restart
+  ansible.builtin.stat:
+    path: "{{ garage_restart_marker }}"
+    get_checksum: false
+  register: garage_restart_read
+
+- name: Look for the containers of the compose project
+  ansible.builtin.command:
+    argv:
+      - docker
+      - ps
+      - --all
+      - --format
+      - "{{ '{{json .}}' }}"
+      - --filter
+      - label=com.docker.compose.project={{ garage_project }}
+  register: garage_project_ps
+  changed_when: false
+
+- name: Note what is on the host
+  ansible.builtin.set_fact:
+    garage_compose_before: "{{ garage_compose_read.content | default('') | b64decode }}"
+    garage_containers: "{{ garage_project_ps.stdout_lines | map('from_json') | list }}"
+
+- name: Note whether Garage is installed
+  ansible.builtin.set_fact:
+    garage_installed: "{{ garage_compose_read.content is defined or garage_containers | length > 0 }}"
+    garage_running: false
+    garage_config_changed: false
+    garage_installed_version: >-
+      {{ garage_compose_before
+         | regex_findall('(?m)^    image: "[^"]*:(v\d+\.\d+\.\d+)"$')
+         | default([''], true) | first }}
+    garage_found: >-
+      {{ garage_containers
+         | map(attribute='Labels') | map('regex_findall', 'com\.docker\.compose\.service=([^,]*)')
+         | map('join', ',') | sort }}
+
+- name: Check the layout of the installation
+  ansible.builtin.assert:
+    that:
+      - garage_compose_read.content is defined
+      - garage_config_read.content is defined
+      - garage_found == ['garage']
+      - garage_installed_version is match('^v\d+\.\d+\.\d+$')
+    fail_msg: >-
+      The Garage installation in {{ garage_dir }} is not laid out as the role
+      expects, so the role changes nothing. Expected: {{ garage_compose_file }}
+      with the image {{ garage_image }}:vX.Y.Z, {{ garage_config_file }} and
+      one container of the compose project {{ garage_project }}, service
+      garage. Found: the compose file
+      {{ 'present' if garage_compose_read.content is defined else 'missing' }},
+      garage.toml {{ 'present' if garage_config_read.content is defined else 'missing' }}
+      and the services {{ garage_found | join(', ') or 'none' }}.
+    quiet: true
+  when: garage_installed
+
+- name: Read the installed Garage
+  when: garage_installed
+  block:
+    - name: Note the installed Garage
+      ansible.builtin.set_fact:
+        garage_running: >-
+          {{ garage_containers | selectattr('State', 'equalto', 'running') | list | length > 0 }}
+        garage_config_changed: >-
+          {{ (garage_config_read.content | b64decode) != lookup('ansible.builtin.template', 'garage.toml.j2') }}
+        garage_installed_engine: >-
+          {{ garage_config_read.content | b64decode
+             | regex_findall('(?m)^db_engine = "([a-z]+)"') | default([''], true) | first }}
+      no_log: true
+
+    # The other engine would start on an empty metadata directory of its
+    # own: every bucket and key would be gone from Garage.
+    - name: Refuse a change of the metadata engine
+      ansible.builtin.fail:
+        msg: >-
+          garage_db_engine is {{ garage_db_engine }}, but Garage in
+          {{ garage_dir }} keeps its metadata in {{ garage_installed_engine }}.
+          The role does not switch the engine of an installed node: Garage
+          would start on empty metadata. Convert it by hand (garage
+          convert-db, with Garage stopped) and then set garage_db_engine, or
+          set it back to {{ garage_installed_engine }}. The role changes
+          nothing.
+      when: garage_installed_engine != garage_db_engine
+
+- name: Decide what to do
+  ansible.builtin.set_fact:
+    garage_state: >-
+      {{ 'install' if not garage_installed
+         else 'reconfigure' if garage_compose_before != garage_compose
+                              or garage_config_changed
+                              or garage_restart_read.stat.exists
+         else 'noop' }}

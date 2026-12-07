@@ -6,6 +6,14 @@
 # the test host; the AWS CLI runs there as the S3 client.
 #   refusals  settings the role must refuse: each run fails with its message
 #             and leaves no /opt/garage
+#   install   install with the web interface router: files, published port,
+#             layout (derived capacity, then garage_capacity), the S3 router
+#             and the UI router only on its entrypoint, /metrics not readable
+#             without a token; the UI router removed again; a fresh install
+#             with sqlite, whose engine the role then does not switch
+#   noop_down a run without changes over a stopped container fails, naming
+#             the service, and starts nothing
+# Each scenario but refusals removes its installation at the end.
 # Every converge runs at -v, and its output must not hold a test secret; every
 # successful converge of a scenario is repeated and must change nothing.
 #
@@ -88,6 +96,36 @@ expect_in_log() {
   grep -qF -- "$1" "$out/converge.log" || { cat "$out/converge.log" >&2; fail "the converge output lacks: $1"; }
 }
 
+# The ID of the Garage container (stopped ones too), empty without one.
+garage_cid() {
+  h docker ps --all --quiet --filter label=com.docker.compose.project=garage \
+    --filter label=com.docker.compose.service=garage
+}
+# api <call> [json]: the admin API on the test host's loopback, with the token
+# from a root-only file there; prints the answer (no token), fails on an
+# error status.
+api() {
+  if [ $# -gt 1 ]; then
+    h sh -c 'curl -sS --fail-with-body -H "Authorization: Bearer $(cat /root/garage-token)" \
+      -H "Content-Type: application/json" --data "$2" "http://127.0.0.1:3903/v2/$1"' _ "$1" "$2"
+  else
+    h sh -c 'curl -sS --fail-with-body -H "Authorization: Bearer $(cat /root/garage-token)" \
+      "http://127.0.0.1:3903/v2/$1"' _ "$1"
+  fi
+}
+# status_of <url> [curl args...]: the HTTP status of a request in the test
+# host, without following redirects.
+status_of() {
+  h curl -s -o /dev/null -w '%{http_code}' "$@" || true
+}
+# Removes the installation: containers, files and data.
+remove_garage() {
+  if h test -e "$app_dir/compose.yaml"; then
+    h docker compose --project-directory "$app_dir" down --volumes >/dev/null 2>&1 || true
+  fi
+  h rm -rf "$app_dir" /srv/garage
+}
+
 # The secrets every role run needs, in a file of mode 0600.
 write_role_vars() {
   (
@@ -126,6 +164,7 @@ start_host() {
   converge
   converge_unchanged
   write_role_vars
+  printf '%s' "$admin_token" | hi sh -c 'umask 077 && cat >/root/garage-token'
 }
 
 # refused <message> [-e ...]: the role stops before any change, with a message.
@@ -159,10 +198,95 @@ test_refusals() {
     -e '{"garage_keys": [{"name": "app", "id": "GKaaaaaaaaaaaaaaaaaaaaaaaa", "secret": "x"}]}'
 }
 
+# One node with a role: prints "<zone> <capacity> <data partition total>
+# <layout version>".
+layout_of() {
+  api GetClusterStatus | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+assert len(s["nodes"]) == 1, s
+n = s["nodes"][0]
+r = n["role"] or {}
+print(r.get("zone"), r.get("capacity"), n["dataPartition"]["total"], s["layoutVersion"])'
+}
+
+test_install() {
+  echo "== install (ubuntu $1)"
+  local ui=(-e garage_ui_hostname=garage-ui.garage.test -e '{"garage_traefik_ui_entrypoints": ["admin"]}')
+  role_converge "${ui[@]}"
+  role_converge_unchanged "${ui[@]}"
+
+  [ "$(h stat -c '%U %a' "$app_dir/garage.toml")" = "root 600" ] \
+    || fail "garage.toml is not root 0600: $(h stat -c '%U %a' "$app_dir/garage.toml")"
+  h cat "$app_dir/compose.yaml" >"$out/compose.yaml"
+  expect_no_secrets "$out/compose.yaml" "compose.yaml"
+  h docker inspect "$(garage_cid)" >"$out/inspect.json"
+  expect_no_secrets "$out/inspect.json" "docker inspect of the container"
+  local ports
+  ports="$(h docker port "$(garage_cid)")"
+  [ "$ports" = "3903/tcp -> 127.0.0.1:3903" ] || fail "published ports: $ports"
+  [ "$(status_of http://127.0.0.1:3903/health)" = 200 ] || fail "/health on loopback is not 200"
+
+  local zone capacity total version
+  read -r zone capacity total version <<<"$(layout_of)"
+  [ "$zone" = dc1 ] || fail "layout zone: $zone"
+  [ "$capacity" = "$total" ] || fail "layout capacity $capacity, data partition $total"
+
+  role_converge "${ui[@]}" -e garage_capacity=10G
+  local version_before="$version"
+  read -r zone capacity total version <<<"$(layout_of)"
+  [ "$capacity" = 10000000000 ] || fail "layout capacity after garage_capacity=10G: $capacity"
+  [ "$version" -gt "$version_before" ] || fail "no new layout version: $version"
+  role_converge_unchanged "${ui[@]}" -e garage_capacity=10G
+
+  # Through Traefik: the S3 API answers an unsigned request with an S3 error.
+  h curl -s http://s3.garage.test/ >"$out/s3.xml" || true
+  grep -Eq '<Code>(AccessDenied|InvalidRequest)</Code>' "$out/s3.xml" \
+    || fail "the S3 hostname answers no S3 error: $(head -c 300 "$out/s3.xml")"
+  # The UI only on its entrypoint (admin, port 8080).
+  [ "$(status_of http://garage-ui.garage.test:8080/)" = 302 ] || fail "the UI router does not redirect"
+  h curl -s -o /dev/null -w '%{redirect_url}' http://garage-ui.garage.test:8080/ | grep -q '/ui/$' \
+    || fail "the UI router does not redirect to /ui/"
+  [ "$(status_of http://garage-ui.garage.test/)" = 404 ] || fail "the UI hostname answers on the S3 entrypoint"
+  [ "$(status_of http://garage-ui.garage.test:8080/metrics)" != 200 ] || fail "/metrics is readable without a token"
+  [ "$(status_of http://127.0.0.1:3903/metrics)" != 200 ] || fail "/metrics on loopback is readable without a token"
+
+  # Without the UI hostname the router is gone; the role still reaches the
+  # admin API on loopback.
+  role_converge -e garage_capacity=10G
+  [ "$(status_of http://garage-ui.garage.test:8080/)" = 404 ] || fail "the UI router is still there"
+  h docker inspect "$(garage_cid)" | grep -q 'routers.garage-ui' && fail "the container still has UI router labels"
+  [ "$(status_of http://127.0.0.1:3903/health)" = 200 ] || fail "/health on loopback is not 200 without the UI"
+  role_converge_unchanged -e garage_capacity=10G
+
+  # A fresh install with sqlite; the engine of an installed node stays.
+  remove_garage
+  role_converge -e garage_db_engine=sqlite
+  [ "$(status_of http://127.0.0.1:3903/health)" = 200 ] || fail "/health is not 200 with sqlite"
+  role_converge_unchanged -e garage_db_engine=sqlite
+  role_converge_fails
+  expect_in_log "garage_db_engine"
+  h grep -q 'db_engine = "sqlite"' "$app_dir/garage.toml" || fail "the refused engine change changed garage.toml"
+  remove_garage
+}
+
+test_noop_down() {
+  echo "== noop_down (ubuntu $1)"
+  role_converge
+  h docker stop "$(garage_cid)" >/dev/null
+  role_converge_fails
+  expect_in_log "service garage"
+  expect_in_log "not running"
+  [ "$(h docker inspect -f '{{.State.Running}}' "$(garage_cid)")" = false ] || fail "the run started Garage"
+  h docker start "$(garage_cid)" >/dev/null
+  role_converge_unchanged
+  remove_garage
+}
+
 # All scenarios by default; NOIXDEV_INFRA_GARAGE_TESTS="refusals" runs only
 # these. A new scenario is a test_<name> function and one line in the case
 # below.
-all_scenarios="refusals"
+all_scenarios="refusals install noop_down"
 scenarios="${NOIXDEV_INFRA_GARAGE_TESTS:-$all_scenarios}"
 for ubuntu in $releases; do
   out="$tests/output/garage-$ubuntu"
@@ -171,6 +295,8 @@ for ubuntu in $releases; do
   for scenario in $scenarios; do
     case "$scenario" in
       refusals) test_refusals "$ubuntu" ;;
+      install) test_install "$ubuntu" ;;
+      noop_down) test_noop_down "$ubuntu" ;;
       *) fail "unknown scenario $scenario ($all_scenarios)" ;;
     esac
   done

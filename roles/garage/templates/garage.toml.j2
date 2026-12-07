@@ -1,0 +1,28 @@
+{#- Strings go through to_json, a valid TOML basic string for every value the
+    role takes. Mode 0600: the RPC secret, the admin token and the metrics
+    token are in here. -#}
+# Managed by the noixdev.infra.garage role; changes are overwritten.
+metadata_dir = {{ garage_container_meta_dir | to_json }}
+data_dir = {{ garage_container_data_dir | to_json }}
+db_engine = {{ garage_db_engine | to_json }}
+{% if garage_metadata_snapshot_interval | length > 0 %}
+metadata_auto_snapshot_interval = {{ garage_metadata_snapshot_interval | to_json }}
+{% endif %}
+
+# One node: one copy of every object.
+replication_factor = 1
+
+# RPC stays inside the container: a single node needs no other node to reach
+# it.
+rpc_bind_addr = "[::]:3901"
+rpc_public_addr = "127.0.0.1:3901"
+rpc_secret = {{ garage_rpc_secret | to_json }}
+
+[s3_api]
+s3_region = {{ garage_region | to_json }}
+api_bind_addr = "[::]:3900"
+
+[admin]
+api_bind_addr = "[::]:3903"
+admin_token = {{ garage_admin_token | to_json }}
+metrics_token = {{ garage_metrics_token | to_json }}

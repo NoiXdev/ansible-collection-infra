@@ -1,0 +1,73 @@
+{#- Values go through to_json (a valid YAML string) with $ doubled, which
+    compose would otherwise interpolate. No secret is in this file: they are
+    in garage.toml, mounted read-only. -#}
+{%- macro q(value) -%}{{ (value | string | replace('$', '$$')) | to_json }}{%- endmacro -%}
+{#- A bind mount that compose must not create: a missing data directory (an
+    unmounted volume) stops the container instead of starting it empty. -#}
+{%- macro bind(source, target, read_only=false) %}
+      - type: bind
+        source: {{ q(source) }}
+        target: {{ q(target) }}
+        read_only: {{ 'true' if read_only else 'false' }}
+        bind:
+          create_host_path: false
+{%- endmacro %}
+{%- set router = garage_project -%}
+{%- set ui_router = garage_project ~ '-ui' -%}
+# Managed by the noixdev.infra.garage role; changes are overwritten.
+
+name: {{ q(garage_project) }}
+
+services:
+  garage:
+    image: {{ q(garage_image ~ ':' ~ garage_version) }}
+    volumes:
+{{ bind(garage_config_file, '/etc/garage.toml', read_only=true) }}
+{{ bind(garage_meta_dir, garage_container_meta_dir) }}
+{{ bind(garage_data_dir, garage_container_data_dir) }}
+    # Only for the role's calls to the admin API, on the host's loopback;
+    # Traefik reaches the S3 API and the web interface over its network.
+    ports:
+      - {{ q('127.0.0.1:' ~ garage_admin_local_port ~ ':3903') }}
+    # The image has no shell; garage health exits 1 while the cluster is
+    # unavailable (before the role applies the first layout). Every 5
+    # seconds while it starts, as long as the role waits for it.
+    healthcheck:
+      test: [CMD, /garage, health]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: {{ garage_health_timeout | int }}s
+      start_interval: 5s
+    networks: [traefik]
+    labels:
+      - traefik.enable=true
+      - {{ q('traefik.docker.network=' ~ garage_traefik_network) }}
+      # The S3 API (path-style requests on the host name).
+      - {{ q('traefik.http.routers.' ~ router ~ '.rule=Host(`' ~ garage_hostname ~ '`)') }}
+      - {{ q('traefik.http.routers.' ~ router ~ '.entrypoints=' ~ garage_traefik_entrypoints | join(',')) }}
+      - {{ q('traefik.http.routers.' ~ router ~ '.priority=' ~ garage_traefik_priority) }}
+{% if garage_traefik_middlewares | length > 0 %}
+      - {{ q('traefik.http.routers.' ~ router ~ '.middlewares=' ~ garage_traefik_middlewares | join(',')) }}
+{% endif %}
+      - {{ q('traefik.http.routers.' ~ router ~ '.service=' ~ router) }}
+      - {{ q('traefik.http.services.' ~ router ~ '.loadbalancer.server.port=3900') }}
+{% if garage_ui_hostname | length > 0 %}
+      # The web interface and the admin API it calls, only while
+      # garage_ui_hostname is set, on entrypoints of its own; both ask for
+      # the admin token.
+      - {{ q('traefik.http.routers.' ~ ui_router ~ '.rule=Host(`' ~ garage_ui_hostname ~ '`)') }}
+      - {{ q('traefik.http.routers.' ~ ui_router ~ '.entrypoints=' ~ garage_traefik_ui_entrypoints | join(',')) }}
+      - {{ q('traefik.http.routers.' ~ ui_router ~ '.priority=' ~ garage_traefik_priority) }}
+{%   if garage_traefik_ui_middlewares | length > 0 %}
+      - {{ q('traefik.http.routers.' ~ ui_router ~ '.middlewares=' ~ garage_traefik_ui_middlewares | join(',')) }}
+{%   endif %}
+      - {{ q('traefik.http.routers.' ~ ui_router ~ '.service=' ~ ui_router) }}
+      - {{ q('traefik.http.services.' ~ ui_router ~ '.loadbalancer.server.port=3903') }}
+{% endif %}
+    restart: unless-stopped
+
+networks:
+  traefik:
+    name: {{ q(garage_traefik_network) }}
+    external: true

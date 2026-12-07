@@ -19,3 +19,10 @@ garage_update_marker: "{{ garage_dir }}/update-in-progress"
 garage_api: "http://127.0.0.1:{{ garage_admin_local_port }}/v2"
 # /metrics asks for this token, so that nothing reads it without one.
 garage_metrics_token: "{{ garage_admin_token | hash('sha256') }}"
+# Written before a reconfigure changes the files and removed once Garage runs
+# on them; while it exists every run recreates Garage.
+garage_restart_marker: "{{ garage_dir }}/restart-pending"
+# Where the directories are inside the container.
+garage_container_meta_dir: /var/lib/garage/meta
+garage_container_data_dir: /var/lib/garage/data
+garage_compose: "{{ lookup('ansible.builtin.template', 'compose.yaml.j2') }}"

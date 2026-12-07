@@ -1,0 +1,30 @@
+---
+# Waits up to garage_health_timeout seconds for a 200 from /health on the
+# loopback admin port (503 while the cluster is unavailable, such as before a
+# layout) and sets garage_healthy and garage_health_lines. Never fails by
+# itself.
+
+- name: Note when the health check starts
+  ansible.builtin.set_fact:
+    garage_health_start: "{{ now().timestamp() }}"
+
+# retries is an upper bound (every attempt takes at least the delay); the
+# deadline ends the wait after garage_health_timeout seconds.
+- name: Wait until Garage answers its health check
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ garage_admin_local_port }}/health"
+    timeout: 2
+  register: garage_health
+  until: >-
+    garage_health.status | default(-1) == 200
+    or now().timestamp() - garage_health_start | float >= garage_health_timeout | int
+  retries: "{{ (garage_health_timeout | int / 2) | round(0, 'ceil') | int + 1 }}"
+  delay: 2
+  failed_when: false
+
+- name: Note whether Garage is healthy
+  ansible.builtin.set_fact:
+    garage_healthy: "{{ garage_health.status | default(-1) == 200 }}"
+    garage_health_lines: >-
+      {{ ['/health answered ' ~ (garage_health.status | default(-1) | string)
+          ~ ((': ' ~ garage_health.msg) if garage_health.status | default(-1) != 200 and garage_health.msg is defined else '')] }}

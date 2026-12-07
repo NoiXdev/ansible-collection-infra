@@ -1,0 +1,30 @@
+---
+# Same installation, other settings: the files written and Garage brought to
+# them. Garage reads garage.toml only on start, so a changed garage.toml alone,
+# which leaves the compose file as it is, recreates it too. A run stopped
+# between writing the files and the recreate would leave files that equal the
+# settings while Garage runs with the old ones, so garage_restart_marker is
+# written first; while it exists every run reconfigures and recreates Garage,
+# and main.yml removes it once a run ends healthy.
+
+- name: Note the restart before the configuration changes
+  ansible.builtin.copy:
+    dest: "{{ garage_restart_marker }}"
+    content: |
+      # Written by the noixdev.infra.garage role before it changed the
+      # configuration of Garage (its compose file or garage.toml), and removed
+      # once Garage runs on it. While it exists the role recreates Garage.
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Write the Garage files
+  ansible.builtin.include_tasks: files.yml
+
+- name: Start Garage with the new configuration
+  community.docker.docker_compose_v2:
+    project_src: "{{ garage_dir }}"
+    state: present
+    pull: missing
+    remove_orphans: true
+    recreate: "{{ 'always' if garage_config_changed | bool or garage_restart_read.stat.exists else 'auto' }}"

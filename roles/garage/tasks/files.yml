@@ -1,0 +1,42 @@
+---
+# The directories, garage.toml and the compose file, as the settings say.
+
+
+- name: Create the Garage directory
+  ansible.builtin.file:
+    path: "{{ garage_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+# Garage runs as root in the container.
+- name: Create the metadata and data directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - "{{ garage_meta_dir }}"
+    - "{{ garage_data_dir }}"
+
+- name: Write garage.toml
+  ansible.builtin.template:
+    src: garage.toml.j2
+    dest: "{{ garage_config_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  # It holds the secrets; a diff would show them.
+  no_log: true
+  diff: false
+
+- name: Write the compose file
+  ansible.builtin.copy:
+    dest: "{{ garage_compose_file }}"
+    content: "{{ garage_compose }}"
+    owner: root
+    group: root
+    mode: "0644"

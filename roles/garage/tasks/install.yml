@@ -1,0 +1,13 @@
+---
+# A fresh install: the directories and files, then Garage started. layout.yml
+# (from main.yml) gives the node its role, health.yml waits for it.
+
+- name: Write the Garage files
+  ansible.builtin.include_tasks: files.yml
+
+- name: Start Garage
+  community.docker.docker_compose_v2:
+    project_src: "{{ garage_dir }}"
+    state: present
+    pull: missing
+    remove_orphans: true

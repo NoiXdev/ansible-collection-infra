@@ -7,3 +7,51 @@
 
 - name: Check the settings
   ansible.builtin.include_tasks: validate.yml
+
+# Also refuses an installation laid out otherwise and a change of the
+# metadata engine.
+- name: Read the installation
+  ansible.builtin.include_tasks: state.yml
+
+- name: Install Garage
+  ansible.builtin.include_tasks: install.yml
+  when: garage_state == 'install'
+
+- name: Reconfigure Garage
+  ansible.builtin.include_tasks: reconfigure.yml
+  when: garage_state == 'reconfigure'
+
+# A run without changes starts and restarts nothing, but stays red while
+# Garage is down.
+- name: Fail when Garage is not running
+  ansible.builtin.fail:
+    msg: >-
+      Garage in {{ garage_dir }} is down: the container of the service
+      garage is not running. The role starts nothing on a run without
+      changes; start it with docker compose up -d in {{ garage_dir }}.
+  when:
+    - garage_state == 'noop'
+    - not garage_running
+
+# Every run: the node keeps its role (a changed garage_capacity or garage_zone
+# applies a new layout version), then Garage must be healthy.
+- name: Apply the layout
+  ansible.builtin.include_tasks: layout.yml
+
+- name: Check that Garage is healthy
+  ansible.builtin.include_tasks: health.yml
+
+- name: Fail when Garage is not healthy
+  ansible.builtin.fail:
+    msg: >-
+      Garage in {{ garage_dir }} is not healthy within
+      {{ garage_health_timeout }} seconds ({{ garage_health_lines | join('; ') }});
+      see docker compose logs in {{ garage_dir }}.
+  when: not garage_healthy
+
+# Reached only by a run that ended healthy, which (re)started Garage on the
+# files as they are: a restart a stopped reconfigure left pending is done.
+- name: Remove the marker of a pending restart
+  ansible.builtin.file:
+    path: "{{ garage_restart_marker }}"
+    state: absent

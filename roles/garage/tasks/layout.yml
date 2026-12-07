@@ -1,0 +1,124 @@
+---
+# Gives this node its role in the cluster layout: zone garage_zone and the
+# capacity garage_capacity, or the size of the data partition without it. A
+# node without a role, or with another zone or capacity, gets the role staged
+# and a new layout version applied. Every call carries the admin token, so
+# each runs without a log; the failures say what Garage answered.
+
+- name: Note when the wait for the admin API starts
+  ansible.builtin.set_fact:
+    garage_api_start: "{{ now().timestamp() }}"
+
+- name: Wait for the admin API
+  ansible.builtin.uri:
+    url: "{{ garage_api }}/GetNodeInfo?node=self"
+    headers:
+      Authorization: "Bearer {{ garage_admin_token }}"
+    timeout: 5
+  register: garage_node_info
+  until: >-
+    garage_node_info.status | default(-1) == 200
+    or now().timestamp() - garage_api_start | float >= garage_health_timeout | int
+  retries: "{{ (garage_health_timeout | int / 2) | round(0, 'ceil') | int + 1 }}"
+  delay: 2
+  failed_when: false
+  no_log: true
+
+- name: Fail when the admin API does not answer
+  ansible.builtin.fail:
+    msg: >-
+      The admin API of Garage on 127.0.0.1:{{ garage_admin_local_port }} did
+      not answer within {{ garage_health_timeout }} seconds (status
+      {{ garage_node_info.status | default(-1) }}
+      {{ (garage_node_info.json | default({})).message | default('') }}).
+      See docker compose logs in {{ garage_dir }}.
+  when: garage_node_info.status | default(-1) != 200
+
+- name: Read the cluster status
+  ansible.builtin.uri:
+    url: "{{ garage_api }}/GetClusterStatus"
+    headers:
+      Authorization: "Bearer {{ garage_admin_token }}"
+  register: garage_cluster_status
+  no_log: true
+
+- name: Note the role of this node
+  ansible.builtin.set_fact:
+    garage_node: "{{ garage_cluster_status.json.nodes | selectattr('id', 'equalto', garage_node_id) | first }}"
+  vars:
+    garage_node_id: "{{ garage_node_info.json.success.keys() | first }}"
+
+- name: Note the role the node should have
+  ansible.builtin.set_fact:
+    garage_node_role:
+      id: "{{ garage_node.id }}"
+      zone: "{{ garage_zone }}"
+      capacity: >-
+        {{ (garage_capacity | noixdev.infra.garage_size) if garage_capacity | string | length > 0
+           else (garage_node.dataPartition | default({}, true)).total | default(0) }}
+      tags: "{{ (garage_node.role | default({}, true)).tags | default([]) }}"
+
+- name: Check the capacity
+  ansible.builtin.assert:
+    that: garage_node_role.capacity | int > 0
+    fail_msg: >-
+      Garage reports no size of its data partition, so the role cannot derive
+      the capacity of the node. Set garage_capacity (such as 500G).
+    quiet: true
+
+- name: Apply the role of this node
+  when: >-
+    garage_node.role is none
+    or garage_node.role.zone != garage_node_role.zone
+    or garage_node.role.capacity | int != garage_node_role.capacity | int
+  block:
+    - name: Read the cluster layout
+      ansible.builtin.uri:
+        url: "{{ garage_api }}/GetClusterLayout"
+        headers:
+          Authorization: "Bearer {{ garage_admin_token }}"
+      register: garage_layout
+      no_log: true
+
+    - name: Stage the role of this node
+      ansible.builtin.uri:
+        url: "{{ garage_api }}/UpdateClusterLayout"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ garage_admin_token }}"
+        body_format: json
+        body:
+          roles:
+            - id: "{{ garage_node_role.id }}"
+              zone: "{{ garage_node_role.zone }}"
+              capacity: "{{ garage_node_role.capacity | int }}"
+              tags: "{{ garage_node_role.tags }}"
+      register: garage_layout_staged
+      failed_when: false
+      no_log: true
+
+    - name: Apply the new layout version
+      ansible.builtin.uri:
+        url: "{{ garage_api }}/ApplyClusterLayout"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ garage_admin_token }}"
+        body_format: json
+        body:
+          version: "{{ garage_layout.json.version | int + 1 }}"
+      register: garage_layout_applied
+      changed_when: true
+      failed_when: false
+      no_log: true
+      when: garage_layout_staged.status | default(-1) == 200
+
+    - name: Fail when the layout was not applied
+      ansible.builtin.fail:
+        msg: >-
+          Garage did not take the layout (zone {{ garage_node_role.zone }},
+          capacity {{ garage_node_role.capacity }}):
+          {{ garage_layout_staged.status | default(-1) }}
+          {{ (garage_layout_staged.json | default({})).message | default('') }}
+          {{ garage_layout_applied.status | default('') }}
+          {{ (garage_layout_applied.json | default({})).message | default('') }}
+      when: garage_layout_applied.status | default(-1) != 200
