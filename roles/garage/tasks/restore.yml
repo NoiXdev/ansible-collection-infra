@@ -1,0 +1,59 @@
+---
+# Garage back on garage_backup: the failed version stopped and removed, its
+# metadata copied aside into the backup (meta-failed), the copy put back with
+# the compose file and garage.toml of the backup, and the old version started
+# and checked. Sets garage_healthy and garage_health_lines.
+
+- name: Stop the failed version
+  community.docker.docker_compose_v2:
+    project_src: "{{ garage_dir }}"
+    state: absent
+  failed_when: false
+
+# Contents only: garage_meta_dir may be a mount point of its own.
+- name: Create the directory for the metadata of the failed version
+  ansible.builtin.file:
+    path: "{{ garage_backup }}/meta-failed"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Copy the metadata of the failed version aside
+  ansible.builtin.command:
+    argv: [cp, -a, "{{ garage_meta_dir }}/.", "{{ garage_backup }}/meta-failed/"]
+  changed_when: true
+
+- name: Empty the metadata directory
+  ansible.builtin.command:
+    argv: [find, "{{ garage_meta_dir }}", -mindepth, "1", -delete]
+  changed_when: true
+
+- name: Put the metadata of the backup back
+  ansible.builtin.command:
+    argv: [cp, -a, "{{ garage_backup }}/meta/.", "{{ garage_meta_dir }}/"]
+  changed_when: true
+
+- name: Put the compose file and garage.toml of the backup back
+  ansible.builtin.command:
+    argv: [cp, -a, "{{ garage_backup }}/{{ item }}", "{{ garage_dir }}/{{ item }}"]
+  loop: [compose.yaml, garage.toml]
+  changed_when: true
+
+- name: Start the old version
+  block:
+    - name: Start Garage {{ garage_installed_version }}
+      community.docker.docker_compose_v2:
+        project_src: "{{ garage_dir }}"
+        state: present
+        pull: missing
+        remove_orphans: true
+
+    - name: Check that the old version is healthy
+      ansible.builtin.include_tasks: health.yml
+
+  rescue:
+    - name: Note why the old version did not start
+      ansible.builtin.set_fact:
+        garage_healthy: false
+        garage_health_lines: ["{{ ansible_failed_result.msg | default('the start failed') }}"]

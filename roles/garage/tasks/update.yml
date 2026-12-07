@@ -1,0 +1,166 @@
+---
+# garage_version is newer than the running version: the image pulled first,
+# then Garage stopped, its metadata, compose file and garage.toml copied into
+# a backup (an offline copy of a stopped database is consistent), the new
+# version started and checked. A version that does not become healthy is
+# rolled back to the backup (restore.yml), and update-failed keeps the role
+# from trying it again. update-in-progress lives from the stop until the
+# update is healthy or rolled back, so a run after one that stopped halfway
+# refuses (state.yml) instead of reading the half-made update as finished.
+# The data directory is not copied: updates within v2 keep its block format.
+
+# With the docker CLI, as the compose module: the Docker SDK for Python is
+# not needed on the host. A pull that fails stops the run before any change.
+- name: Look for the new image
+  ansible.builtin.command:
+    argv: [docker, image, inspect, --format, "{{ '{{.Id}}' }}", "{{ garage_image }}:{{ garage_version }}"]
+  register: garage_new_image_local
+  changed_when: false
+  failed_when: false
+
+- name: Pull Garage {{ garage_version }}
+  ansible.builtin.command:
+    argv: [docker, pull, --quiet, "{{ garage_image }}:{{ garage_version }}"]
+  changed_when: true
+  when: garage_new_image_local.rc != 0
+
+- name: Note the backup
+  ansible.builtin.set_fact:
+    garage_backup: >-
+      {{ garage_backup_dir }}/{{ now(utc=true, fmt='%Y%m%dT%H%M%SZ') }}-{{ garage_installed_version }}-to-{{ garage_version }}
+
+- name: Create the backup directory
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - "{{ garage_backup_dir }}"
+    - "{{ garage_backup }}"
+    - "{{ garage_backup }}/meta"
+
+- name: Write the marker of the update in progress
+  ansible.builtin.copy:
+    dest: "{{ garage_update_marker }}"
+    content: |
+      # Written by the noixdev.infra.garage role when it stopped Garage to
+      # update it, and removed once the update is healthy or rolled back.
+      {{ {'from': garage_installed_version, 'to': garage_version,
+          'backup': garage_backup, 'time': now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ')}
+         | to_nice_yaml(sort_keys=false) }}
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Stop Garage
+  community.docker.docker_compose_v2:
+    project_src: "{{ garage_dir }}"
+    state: stopped
+
+# Contents only (garage_meta_dir may be a mount point of its own); cp -a
+# keeps owners, modes and the sparse LMDB file as they are.
+- name: Copy the metadata into the backup
+  ansible.builtin.command:
+    argv: [cp, -a, "{{ garage_meta_dir }}/.", "{{ garage_backup }}/meta/"]
+  changed_when: true
+
+- name: Copy the compose file and garage.toml into the backup
+  ansible.builtin.command:
+    argv: [cp, -a, "{{ item }}", "{{ garage_backup }}/"]
+  loop:
+    - "{{ garage_compose_file }}"
+    - "{{ garage_config_file }}"
+  changed_when: true
+
+- name: Start the new version
+  block:
+    - name: Write the Garage files
+      ansible.builtin.include_tasks: files.yml
+
+    - name: Start Garage {{ garage_version }}
+      community.docker.docker_compose_v2:
+        project_src: "{{ garage_dir }}"
+        state: present
+        pull: missing
+        remove_orphans: true
+        recreate: always
+
+    - name: Check that the new version is healthy
+      ansible.builtin.include_tasks: health.yml
+
+  rescue:
+    - name: Note why the new version did not start
+      ansible.builtin.set_fact:
+        garage_healthy: false
+        garage_health_lines: ["{{ ansible_failed_result.msg | default('the start failed') }}"]
+
+# The block's condition is checked for every task in it, and the rollback
+# sets garage_healthy again: garage_update_healthy keeps the outcome of the
+# new version.
+- name: Note whether the new version is healthy
+  ansible.builtin.set_fact:
+    garage_update_healthy: "{{ garage_healthy }}"
+    garage_failed_lines: "{{ garage_health_lines }}"
+
+- name: Roll back to the backup
+  when: not garage_update_healthy
+  block:
+    - name: Put the backup back
+      ansible.builtin.include_tasks: restore.yml
+
+    - name: Write the marker of the failed update
+      ansible.builtin.copy:
+        dest: "{{ garage_marker_file }}"
+        content: |
+          # Written by the noixdev.infra.garage role: the update to
+          # failed_version did not become healthy and was rolled back to
+          # rolled_back_to (null: the rollback failed too). The role refuses
+          # failed_version (every version after a failed rollback) while this
+          # file exists.
+          {{ {'failed_version': garage_version,
+              'rolled_back_to': garage_installed_version if garage_healthy else none,
+              'backup': garage_backup,
+              'time': now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ')}
+             | to_nice_yaml(sort_keys=false) }}
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Remove the marker of the update in progress
+      ansible.builtin.file:
+        path: "{{ garage_update_marker }}"
+        state: absent
+
+    - name: Fail with the rolled-back update
+      ansible.builtin.fail:
+        msg: >-
+          Garage {{ garage_version }} in {{ garage_dir }} did not become healthy
+          ({{ garage_failed_lines | join('; ') }}).
+          {{ ('It was rolled back: Garage ' ~ garage_installed_version
+              ~ ' runs again on the metadata of the backup ' ~ garage_backup ~ '.')
+             if garage_healthy else
+             ('The rollback to ' ~ garage_installed_version ~ ' failed too ('
+              ~ garage_health_lines | join('; ') ~ '), so Garage is down. The backup is '
+              ~ garage_backup ~ '; ' ~ garage_marker_file ~ ' refuses every version until it is removed.') }}
+          {{ garage_marker_file }} refuses {{ garage_version }} while it exists.
+
+- name: Remove the marker of the update in progress
+  ansible.builtin.file:
+    path: "{{ garage_update_marker }}"
+    state: absent
+
+# Names start with the UTC time, so they sort by age.
+- name: List the backups
+  ansible.builtin.find:
+    paths: "{{ garage_backup_dir }}"
+    file_type: directory
+  register: garage_backups
+
+- name: Remove the oldest backups
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ (garage_backups.files | map(attribute='path') | sort)[: -(garage_backups_keep | int)] }}

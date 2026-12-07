@@ -19,6 +19,12 @@
 #             S3 among them) left alone; quotas removed; absent buckets and
 #             keys deleted, a bucket with an object refused before any change;
 #             a changed key secret refused
+#   update    v2.5.0 updated to v2.6.0 with a backup of the metadata, the
+#             object still readable; a downgrade and a major version refused;
+#             garage_backups_keep over a second update
+#   update_failed  a version that does not start is rolled back to v2.6.0
+#             with buckets, keys and the object intact, then refused until
+#             another version is set
 # Each scenario but refusals removes its installation at the end.
 # Every converge runs at -v, and its output must not hold a test secret; every
 # successful converge of a scenario is repeated and must change nothing.
@@ -372,10 +378,15 @@ bucket_field() {
   api "GetBucketInfo?globalAlias=$1" | python3 -c 'import json, sys; info = json.load(sys.stdin); print(eval(sys.argv[1]))' "$2"
 }
 
-test_objects() {
-  echo "== objects (ubuntu $1)"
+# The AWS CLI image and its configuration on the test host.
+s3_setup() {
   h docker pull -q amazon/aws-cli >/dev/null
   h sh -c 'mkdir -p /root/aws && printf "[default]\ns3 =\n    addressing_style = path\n" >/root/aws/config'
+}
+
+test_objects() {
+  echo "== objects (ubuntu $1)"
+  s3_setup
   local vars
   vars="$(objects_vars base)"
   role_converge -e "@$vars"
@@ -451,6 +462,101 @@ test_objects() {
   remove_garage
 }
 
+# installed_tag: the image tag of the compose file.
+installed_tag() {
+  h sed -n 's/^    image: "[^"]*:\(v[0-9.]*\)"$/\1/p' "$app_dir/compose.yaml"
+}
+# s3_route: waits up to 30 seconds for Traefik to route the S3 hostname
+# (an unsigned request gets 403 from Garage); right after a recreate the
+# route can lag behind the container's health.
+s3_route() {
+  local i
+  for i in $(seq 30); do
+    [ "$(status_of http://s3.garage.test/)" = 403 ] && return 0
+    sleep 1
+  done
+  fail "Traefik does not route s3.garage.test to Garage (try $i)"
+}
+# object_readable: app reads photos/a.txt.
+object_readable() {
+  s3_route
+  s3 "$app_id" "$app_secret" s3api get-object --bucket photos --key a.txt /tmp/a.txt >/dev/null
+}
+
+test_update() {
+  echo "== update (ubuntu $1)"
+  s3_setup
+  local vars
+  vars="$(objects_vars base)"
+  role_converge -e "@$vars" -e garage_version=v2.5.0
+  s3 "$app_id" "$app_secret" s3api put-object --bucket photos --key a.txt --body /etc/hostname >/dev/null \
+    || fail "app cannot write to photos on v2.5.0"
+
+  role_converge -e "@$vars" -e garage_version=v2.6.0
+  [ "$(installed_tag)" = v2.6.0 ] || fail "the compose file names $(installed_tag)"
+  local backups
+  backups="$(h sh -c "ls $app_dir/backups")"
+  [ "$(echo "$backups" | wc -l)" -eq 1 ] || fail "backups after the update: $backups"
+  h test -d "$app_dir/backups/$backups/meta" || fail "the backup $backups has no meta"
+  [ "$(h stat -c '%U %a' "$app_dir/backups")" = "root 700" ] || fail "the backups directory is not root 0700"
+  object_readable || fail "the object is not readable after the update"
+  h test ! -e "$app_dir/update-in-progress" || fail "update-in-progress is left"
+  h test ! -e "$app_dir/update-failed" || fail "update-failed was written"
+  role_converge_unchanged -e "@$vars" -e garage_version=v2.6.0
+
+  # A downgrade and a major version: refused, nothing changed.
+  role_converge_fails -e "@$vars" -e garage_version=v2.5.0
+  expect_in_log "downgrade"
+  role_converge_fails -e "@$vars" -e garage_version=v3.0.0
+  expect_in_log "garagehq.deuxfleurs.fr/documentation/upgrading"
+  [ "$(installed_tag)" = v2.6.0 ] || fail "a refused version changed the compose file"
+
+  # A second update keeps one backup with garage_backups_keep: 1.
+  h docker tag dxflrs/garage:v2.6.0 dxflrs/garage:v2.6.1
+  role_converge -e "@$vars" -e garage_version=v2.6.1 -e garage_backups_keep=1
+  backups="$(h sh -c "ls $app_dir/backups")"
+  [ "$(echo "$backups" | wc -l)" -eq 1 ] || fail "backups with garage_backups_keep 1: $backups"
+  case "$backups" in *-v2.6.0-to-v2.6.1) ;; *) fail "the backup kept is $backups" ;; esac
+  object_readable || fail "the object is not readable after the second update"
+  remove_garage
+}
+
+test_update_failed() {
+  echo "== update_failed (ubuntu $1)"
+  s3_setup
+  local vars
+  vars="$(objects_vars base)"
+  role_converge -e "@$vars"
+  s3 "$app_id" "$app_secret" s3api put-object --bucket photos --key a.txt --body /etc/hostname >/dev/null \
+    || fail "app cannot write to photos"
+  # A version whose /garage exits 1.
+  hi sh -c 'mkdir -p /tmp/bad && cat >/tmp/bad/Dockerfile' <<'EOF'
+FROM busybox
+RUN printf '#!/bin/sh\nexit 1\n' >/garage && chmod 755 /garage
+ENTRYPOINT ["/garage", "server"]
+EOF
+  h docker build -q -t dxflrs/garage:v2.6.98 /tmp/bad >/dev/null
+
+  role_converge_fails -e "@$vars" -e garage_version=v2.6.98 -e garage_health_timeout=20
+  expect_in_log "v2.6.98"
+  [ "$(installed_tag)" = v2.6.0 ] || fail "the compose file names $(installed_tag) after the rollback"
+  [ "$(status_of http://127.0.0.1:3903/health)" = 200 ] || fail "v2.6.0 is not healthy after the rollback"
+  object_readable || fail "the object is not readable after the rollback"
+  [ "$(bucket_perms photos "$app_id")" = "true true false" ] || fail "app's rights after the rollback"
+  h grep -q 'failed_version: v2.6.98' "$app_dir/update-failed" || fail "update-failed does not name v2.6.98"
+  h grep -q 'rolled_back_to: v2.6.0' "$app_dir/update-failed" || fail "update-failed does not name v2.6.0"
+  h test ! -e "$app_dir/update-in-progress" || fail "update-in-progress is left"
+
+  role_converge_fails -e "@$vars" -e garage_version=v2.6.98
+  expect_in_log "v2.6.98"
+  [ "$(installed_tag)" = v2.6.0 ] || fail "the refused version changed the compose file"
+
+  role_converge -e "@$vars"
+  h test ! -e "$app_dir/update-failed" || fail "update-failed is left after a run with v2.6.0"
+  role_converge_unchanged -e "@$vars"
+  remove_garage
+}
+
 test_noop_down() {
   echo "== noop_down (ubuntu $1)"
   role_converge
@@ -467,7 +573,7 @@ test_noop_down() {
 # All scenarios by default; NOIXDEV_INFRA_GARAGE_TESTS="refusals" runs only
 # these. A new scenario is a test_<name> function and one line in the case
 # below.
-all_scenarios="refusals install noop_down objects"
+all_scenarios="refusals install noop_down objects update update_failed"
 scenarios="${NOIXDEV_INFRA_GARAGE_TESTS:-$all_scenarios}"
 for ubuntu in $releases; do
   out="$tests/output/garage-$ubuntu"
@@ -479,6 +585,8 @@ for ubuntu in $releases; do
       install) test_install "$ubuntu" ;;
       noop_down) test_noop_down "$ubuntu" ;;
       objects) test_objects "$ubuntu" ;;
+      update) test_update "$ubuntu" ;;
+      update_failed) test_update_failed "$ubuntu" ;;
       *) fail "unknown scenario $scenario ($all_scenarios)" ;;
     esac
   done

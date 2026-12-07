@@ -8,14 +8,22 @@
 - name: Check the settings
   ansible.builtin.include_tasks: validate.yml
 
-# Also refuses an installation laid out otherwise and a change of the
-# metadata engine.
+# Also refuses an installation laid out otherwise, a change of the metadata
+# engine, a downgrade, the version of a failed update and an update that did
+# not finish.
 - name: Read the installation
   ansible.builtin.include_tasks: state.yml
 
 - name: Install Garage
   ansible.builtin.include_tasks: install.yml
   when: garage_state == 'install'
+
+# A backup of the metadata first, then the new version, checked; a failed one
+# is rolled back to the backup, and update-failed keeps the role from trying
+# it again.
+- name: Update Garage
+  ansible.builtin.include_tasks: update.yml
+  when: garage_state == 'update'
 
 - name: Reconfigure Garage
   ansible.builtin.include_tasks: reconfigure.yml
@@ -59,3 +67,11 @@
   ansible.builtin.file:
     path: "{{ garage_restart_marker }}"
     state: absent
+
+# Reached only by a run that succeeded, so the marker names another version
+# and records a rollback that worked.
+- name: Remove the marker of a failed update of another version
+  ansible.builtin.file:
+    path: "{{ garage_marker_file }}"
+    state: absent
+  when: (garage_marker_read | default({})).content | default('') | length > 0

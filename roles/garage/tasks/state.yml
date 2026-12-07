@@ -1,10 +1,13 @@
 ---
-# Reads the host and sets garage_state: install (no Garage), reconfigure (the
-# compose file or garage.toml differs from the settings, or a restart is
-# pending) or noop. Also sets garage_installed_version (the tag of the compose
-# file on disk), garage_running and garage_config_changed. Changes nothing;
-# refuses an installation laid out otherwise than the role expects and a
-# change of the metadata engine.
+# Reads the host and sets garage_state: install (no Garage), update (the pin
+# is newer than the installed version), reconfigure (the compose file or
+# garage.toml differs from the settings, or a restart is pending) or noop.
+# Also sets garage_installed_version (the tag of the compose file on disk),
+# garage_running, garage_config_changed and garage_marker (the marker of a
+# failed update). Changes nothing; refuses an installation laid out otherwise
+# than the role expects, a change of the metadata engine, a downgrade, the
+# version of a failed update (every version after a failed rollback) and an
+# update that did not finish.
 
 - name: Read the compose file
   ansible.builtin.slurp:
@@ -105,10 +108,79 @@
           nothing.
       when: garage_installed_engine != garage_db_engine
 
+- name: Read the markers of an update
+  when: garage_installed
+  block:
+    - name: Read the marker of an update in progress
+      ansible.builtin.slurp:
+        src: "{{ garage_update_marker }}"
+      register: garage_update_marker_read
+      failed_when: false
+
+    # Stopped halfway, the update left Garage on one version or the other,
+    # maybe stopped: which one, only a look at the host can say.
+    - name: Refuse after an update that did not finish
+      ansible.builtin.fail:
+        msg: >-
+          An update of Garage in {{ garage_dir }} did not finish:
+          {{ garage_update_marker }} exists
+          ({{ garage_update_marker_read.content | b64decode | regex_replace('(?m)^#.*\n', '') | trim | replace('\n', ', ') }}).
+          The metadata, compose file and garage.toml from before it are in the
+          backup it names. If Garage runs healthy on the version of
+          {{ garage_compose_file }}, remove the marker; otherwise stop Garage,
+          put the backup's meta (into {{ garage_meta_dir }}), compose.yaml and
+          garage.toml back, start it and remove the marker. The role changes
+          nothing until then.
+      when: garage_update_marker_read.content is defined
+
+    - name: Read the marker of a failed update
+      ansible.builtin.slurp:
+        src: "{{ garage_marker_file }}"
+      register: garage_marker_read
+      failed_when: false
+
+    - name: Note the marker of a failed update
+      ansible.builtin.set_fact:
+        garage_marker: >-
+          {{ garage_marker_yaml if garage_marker_yaml is mapping and 'failed_version' in garage_marker_yaml else {} }}
+      vars:
+        garage_marker_yaml: "{{ garage_marker_read.content | b64decode | from_yaml }}"
+      when: garage_marker_read.content is defined
+
+    - name: Refuse after a failed update
+      ansible.builtin.fail:
+        msg: >-
+          {{ garage_marker_file }}
+          {{ ('says the update to ' ~ garage_marker.failed_version ~ ' failed and was rolled back to '
+              ~ garage_marker.rolled_back_to ~ ': the role refuses ' ~ garage_marker.failed_version
+              ~ ' while it exists. Set another garage_version (or ' ~ garage_marker.rolled_back_to
+              ~ ' to stay), or remove the file to try it again.')
+             if garage_marker.rolled_back_to | default(none) is not none and garage_marker | length > 0 else
+             ('says an update failed and its rollback failed too (or cannot be read): the role refuses every version'
+              ~ ' while it exists. Bring Garage back by hand (the backup it names holds the metadata from before'
+              ~ ' the update), then remove the file.') }}
+          The role changes nothing.
+      when:
+        - garage_marker_read.content is defined
+        - >-
+          garage_marker | length == 0
+          or garage_marker.rolled_back_to | default(none) is none
+          or garage_marker.failed_version == garage_version
+
+    - name: Refuse a downgrade
+      ansible.builtin.fail:
+        msg: >-
+          garage_version {{ garage_version }} is older than the running version
+          {{ garage_installed_version }} in {{ garage_dir }}; the role refuses
+          to downgrade, Garage does not migrate its metadata down. Set
+          garage_version to {{ garage_installed_version }} or newer.
+      when: garage_version[1:] is version(garage_installed_version[1:], '<')
+
 - name: Decide what to do
   ansible.builtin.set_fact:
     garage_state: >-
       {{ 'install' if not garage_installed
+         else 'update' if garage_version[1:] is version(garage_installed_version[1:], '>')
          else 'reconfigure' if garage_compose_before != garage_compose
                               or garage_config_changed
                               or garage_restart_read.stat.exists
