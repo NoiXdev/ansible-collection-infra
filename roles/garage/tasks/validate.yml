@@ -1,0 +1,143 @@
+---
+# Every refusal that needs no state of the host. Each one changes nothing,
+# and no message quotes a secret.
+
+- name: Check that garage_rpc_secret is set
+  ansible.builtin.assert:
+    that: garage_rpc_secret | default('') | string is match('^[0-9a-f]{64}$')
+    fail_msg: >-
+      garage_rpc_secret is required and must be 32 bytes as 64 lowercase hex
+      characters (openssl rand -hex 32); keep it in a vault. The value is not
+      shown. The role changes nothing.
+    quiet: true
+
+- name: Check that garage_admin_token is set
+  ansible.builtin.assert:
+    that: garage_admin_token | default('') | string is match('^[A-Za-z0-9+/=._~-]{32,}$')
+    fail_msg: >-
+      garage_admin_token is required and must be at least 32 characters of
+      A-Z, a-z, 0-9 and + / = . _ ~ - (openssl rand -base64 32); keep it in a
+      vault. The value is not shown. The role changes nothing.
+    quiet: true
+
+- name: Check garage_version
+  ansible.builtin.assert:
+    that:
+      - garage_version | string is match('^v\d+\.\d+\.\d+$')
+      - garage_version[1:] is version(garage_min_version[1:], '>=')
+    fail_msg: >-
+      garage_version {{ garage_version }} is not a release the role runs: it
+      must look like vX.Y.Z (no latest) and be {{ garage_min_version }} or
+      newer. The role changes nothing.
+    quiet: true
+
+- name: Check the major version of garage_version
+  ansible.builtin.assert:
+    that: garage_version[1:].split('.')[0] | int == garage_major
+    fail_msg: >-
+      garage_version {{ garage_version }} is a major release the role does not
+      run (it runs v{{ garage_major }}). A new major version needs the steps
+      of Garage's migration guide
+      (https://garagehq.deuxfleurs.fr/documentation/upgrading/) and a release
+      of this role for it. The role changes nothing.
+    quiet: true
+
+- name: Check that garage_hostname is set
+  ansible.builtin.assert:
+    that: garage_hostname | default('') | string is match('^[A-Za-z0-9][A-Za-z0-9.-]*$')
+    fail_msg: >-
+      garage_hostname is required and must be a host name: the S3 API is
+      reached only through Traefik at that name. The role changes nothing.
+    quiet: true
+
+- name: Check that garage_traefik_entrypoints is set
+  ansible.builtin.assert:
+    that: garage_traefik_entrypoints | length > 0
+    fail_msg: >-
+      garage_traefik_entrypoints is required: the entrypoints the S3 API is
+      reached on. The role changes nothing.
+    quiet: true
+
+- name: Check that garage_traefik_ui_entrypoints is set with garage_ui_hostname
+  ansible.builtin.assert:
+    that: >-
+      garage_ui_hostname | length == 0
+      or (garage_ui_hostname is match('^[A-Za-z0-9][A-Za-z0-9.-]*$')
+          and garage_traefik_ui_entrypoints | length > 0)
+    fail_msg: >-
+      With garage_ui_hostname ({{ garage_ui_hostname }}, a host name) the
+      entrypoints of the web interface are required in
+      garage_traefik_ui_entrypoints; name internal ones only, as the web
+      interface and the admin API share this router. The role changes
+      nothing.
+    quiet: true
+
+- name: Check garage_db_engine
+  ansible.builtin.assert:
+    that: garage_db_engine in ['lmdb', 'sqlite']
+    fail_msg: >-
+      garage_db_engine {{ garage_db_engine }} is not one the role sets: use
+      lmdb or sqlite. The role changes nothing.
+    quiet: true
+
+- name: Check garage_capacity
+  ansible.builtin.assert:
+    that: >-
+      garage_capacity | string | length == 0
+      or garage_capacity | noixdev.infra.garage_size is not none
+    fail_msg: >-
+      garage_capacity {{ garage_capacity }} is not a size: use bytes or a size
+      such as 500G or 2TiB, or leave it empty for the size of the file system
+      of garage_data_dir. The role changes nothing.
+    quiet: true
+
+# The names end up in compose, Traefik rules and garage.toml unquoted.
+- name: Check the Garage settings
+  ansible.builtin.assert:
+    that:
+      - garage_image | length > 0
+      - garage_dir is match('^/')
+      - garage_project is match('^[a-z0-9][a-z0-9_-]*$')
+      - garage_data_dir is match('^/[^,"\\\\]*$')
+      - garage_meta_dir is match('^/[^,"\\\\]*$')
+      - garage_data_dir != garage_meta_dir
+      - garage_region is match('^[a-z0-9][a-z0-9-]*$')
+      - garage_zone is match('^[A-Za-z0-9_-]+$')
+      - garage_metadata_snapshot_interval | length == 0 or garage_metadata_snapshot_interval is match('^[0-9]+[smhd]$')
+      - garage_traefik_network is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')
+      - (garage_traefik_entrypoints + garage_traefik_ui_entrypoints) | reject('match', '^[A-Za-z0-9][A-Za-z0-9_-]*$') | list | length == 0
+      - (garage_traefik_middlewares + garage_traefik_ui_middlewares) | reject('match', '^[A-Za-z0-9][A-Za-z0-9_.@-]*$') | list | length == 0
+      - garage_traefik_priority | int >= 1
+      - garage_backups_keep | int >= 1
+      - garage_health_timeout | int > 0
+    fail_msg: >-
+      garage_dir, garage_data_dir and garage_meta_dir must be absolute paths
+      (the two data directories different and without a comma, a double quote
+      or a backslash), the basename of garage_dir (the compose project) only
+      lowercase letters, digits, - and _; garage_region lowercase letters,
+      digits and -; garage_zone letters, digits, _ and -;
+      garage_metadata_snapshot_interval empty or a duration such as 6h;
+      garage_traefik_network a network name, the entrypoints entrypoint
+      names and the middlewares middleware names (name@provider);
+      garage_image must be set; garage_traefik_priority, garage_backups_keep
+      and garage_health_timeout must be positive. The role changes nothing.
+    quiet: true
+
+- name: Check garage_admin_local_port
+  ansible.builtin.assert:
+    that:
+      - garage_admin_local_port | int >= 1
+      - garage_admin_local_port | int <= 65535
+    fail_msg: >-
+      garage_admin_local_port {{ garage_admin_local_port }} is not a port
+      (1-65535). The role changes nothing.
+    quiet: true
+
+- name: Check garage_buckets and garage_keys
+  ansible.builtin.assert:
+    that: garage_check_errors | length == 0
+    fail_msg: >-
+      {{ garage_check_errors | join('; ') }}. The role changes nothing.
+    quiet: true
+  vars:
+    garage_check_errors: "{{ garage_buckets | noixdev.infra.garage_check(garage_keys) }}"

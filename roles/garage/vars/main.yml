@@ -1,0 +1,21 @@
+---
+# The oldest release the role runs; below v3, whose data the role has never
+# seen (Garage's migration guide covers major versions).
+garage_min_version: v2.5.0
+garage_major: 2
+# The compose project name: compose's default for the directory.
+garage_project: "{{ garage_dir | basename }}"
+garage_compose_file: "{{ garage_dir }}/compose.yaml"
+# Mode 0600: it holds the RPC secret, the admin token and the metrics token.
+garage_config_file: "{{ garage_dir }}/garage.toml"
+garage_backup_dir: "{{ garage_dir }}/backups"
+# Written after a failed update; that version is not tried again while it
+# exists.
+garage_marker_file: "{{ garage_dir }}/update-failed"
+# Written before the first change of an update and removed once it is
+# healthy or rolled back.
+garage_update_marker: "{{ garage_dir }}/update-in-progress"
+# The admin API from the host.
+garage_api: "http://127.0.0.1:{{ garage_admin_local_port }}/v2"
+# /metrics asks for this token, so that nothing reads it without one.
+garage_metrics_token: "{{ garage_admin_token | hash('sha256') }}"

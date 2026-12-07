@@ -27,6 +27,7 @@
 #                that runs each release in BACKREST_UBUNTU (default "24.04 26.04")
 #                and compares them
 #   vaultwarden  tests/vaultwarden/run.sh (Vaultwarden, Traefik and PostgreSQL), per release
+#   garage       tests/garage/run.sh (Garage behind Traefik), per release
 #   postal       tests/postal/run.sh (Postal, Traefik and Mailpit; its image is
 #                linux/amd64 only and runs under emulation on other machines), per release
 #   waf          tests/waf/run.sh (the WAF with Traefik and nginx), per release
@@ -97,7 +98,7 @@ out="$here/output/all"
 # <suite>-<release>). tests/attest.sh and
 # .github/scripts/verify-tests-attestation.sh read these lines (keep each on
 # one line): an attestation needs every entry.
-all_suites=(e2e host services harbor listmonk paperless tandoor n8n anubis mailcow cloudpanel pulsix_agent backrest vaultwarden postal waf varnish graylog watchtower teamspeak crowdsec_traefik system_update)
+all_suites=(e2e host services harbor listmonk paperless tandoor n8n anubis mailcow cloudpanel pulsix_agent backrest vaultwarden postal waf varnish graylog watchtower teamspeak crowdsec_traefik system_update garage)
 # shellcheck disable=SC2034 # read by releases_of (eval) and attest_carry.py
 {
 host_releases=(24.04 26.04)
@@ -110,6 +111,7 @@ varnish_releases=(24.04 26.04)
 graylog_releases=(24.04 26.04)
 crowdsec_traefik_releases=(24.04 26.04)
 system_update_releases=(24.04 26.04)
+garage_releases=(24.04 26.04)
 }
 # The variable that gives a release suite its one release, when it is not
 # <SUITE>_UBUNTU (the suite name in capitals); <SUITE>_UBUNTU always selects

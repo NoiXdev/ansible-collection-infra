@@ -1,0 +1,22 @@
+---
+# Test-only values; nothing here is a secret. run.sh generates the RPC secret,
+# the admin token and the key secrets of each run (role-vars.json).
+traefik_dir: /opt/traefik
+# Plain HTTP on the test host's loopback: s3 for the S3 API (the AWS CLI
+# speaks plain HTTP to it) and admin for the web interface, on a port of its
+# own, as an internal entrypoint would be.
+traefik_entrypoints:
+  - name: s3
+    port: 80
+    bind: [127.0.0.1]
+    as_default: true
+  - name: admin
+    port: 8080
+    bind: [127.0.0.1]
+traefik_acme_email: acme@example.test
+traefik_acme_challenge: http
+traefik_acme_http_entrypoint: s3
+traefik_acme_ca_server: https://127.0.0.1:9/directory
+
+garage_hostname: s3.garage.test
+garage_traefik_entrypoints: [s3]

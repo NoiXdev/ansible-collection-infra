@@ -1,0 +1,66 @@
+---
+# Garage release (tag of dxflrs/garage, vX.Y.Z), v2.5.0 or newer and below
+# v3. No latest. The web interface needs v2.6.0.
+# renovate: datasource=docker depName=dxflrs/garage
+garage_version: v2.6.0
+garage_image: dxflrs/garage
+
+# Directory of the compose project (compose.yaml, garage.toml, markers,
+# the backups of updates). Its basename is the compose project name.
+garage_dir: /opt/garage
+# The objects (data blocks) and the metadata (the database and its
+# snapshots), apart so that the metadata can sit on fast storage and the
+# data on a large disk.
+garage_data_dir: /srv/garage/data
+garage_meta_dir: /srv/garage/meta
+# lmdb or sqlite.
+garage_db_engine: lmdb
+
+# Required, keep them in a vault. The RPC secret is 32 bytes as 64 hex
+# characters (openssl rand -hex 32); the admin token at least 32 characters
+# of A-Z, a-z, 0-9 and + / = . _ ~ - (openssl rand -base64 32). The admin
+# token logs in to the web interface and to the admin API.
+garage_rpc_secret: ""
+garage_admin_token: ""
+
+# The S3 region clients sign with.
+garage_region: garage
+# The node in the layout: its zone and its capacity (a size such as 500G or
+# 2TiB). Empty capacity: the size of the file system of garage_data_dir. On a
+# single node the capacity weights nothing and limits nothing.
+garage_zone: dc1
+garage_capacity: ""
+
+# The S3 API, only through Traefik: garage_hostname and
+# garage_traefik_entrypoints are required. Path-style requests only
+# (https://<hostname>/<bucket>/<key>).
+garage_hostname: ""
+garage_traefik_network: proxy
+garage_traefik_entrypoints: []
+garage_traefik_middlewares: []
+# Both routers at this priority; keep it above catch-all routers such as the
+# traefik role's error pages routes.
+garage_traefik_priority: 100
+# The web interface and the admin API (one port), through Traefik only when
+# garage_ui_hostname is set, and then only on garage_traefik_ui_entrypoints
+# (required with it): keep them internal. Both ask for the admin token.
+garage_ui_hostname: ""
+garage_traefik_ui_entrypoints: []
+garage_traefik_ui_middlewares: []
+# The admin port on the host's loopback, for the role's own API calls.
+garage_admin_local_port: 3903
+
+# Metadata snapshots Garage takes by itself into <garage_meta_dir>/snapshots
+# (a duration such as 6h or 1d); empty: none.
+garage_metadata_snapshot_interval: 6h
+
+# Buckets and access keys; see the role's README for every key of an entry.
+# Buckets and keys not listed here are left as they are.
+garage_buckets: []
+garage_keys: []
+
+# Backups of the metadata taken before each update, kept in
+# <garage_dir>/backups.
+garage_backups_keep: 3
+# Seconds to wait for Garage to answer healthy after a start.
+garage_health_timeout: 120

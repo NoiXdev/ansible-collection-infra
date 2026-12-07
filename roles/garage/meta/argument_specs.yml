@@ -1,0 +1,119 @@
+---
+argument_specs:
+  main:
+    short_description: Garage S3 server in Docker Compose, behind Traefik
+    # The required settings are not required here: the role's own checks
+    # name them when they are missing.
+    options:
+      garage_version:
+        type: str
+        description: Garage image tag (vX.Y.Z), v2.5.0 or newer and below v3; no latest.
+      garage_image:
+        type: str
+        description: Garage image without its tag.
+      garage_dir:
+        type: path
+        description: >-
+          Directory of the compose project (compose.yaml, garage.toml, markers,
+          backups). Its basename is the compose project name.
+      garage_data_dir:
+        type: path
+        description: Directory of the objects (Garage's data_dir).
+      garage_meta_dir:
+        type: path
+        description: Directory of the metadata and its snapshots (Garage's metadata_dir).
+      garage_db_engine:
+        type: str
+        choices: [lmdb, sqlite]
+        description: Garage's metadata database engine.
+      garage_rpc_secret:
+        type: str
+        no_log: true
+        description: RPC secret, 64 hex characters (required).
+      garage_admin_token:
+        type: str
+        no_log: true
+        description: >-
+          Admin token of the admin API and the web interface, at least 32
+          characters of A-Z, a-z, 0-9 and + / = . _ ~ - (required).
+      garage_region:
+        type: str
+        description: The S3 region.
+      garage_zone:
+        type: str
+        description: Zone of the node in the layout.
+      garage_capacity:
+        type: raw
+        description: >-
+          Capacity of the node in the layout (bytes, or a size such as 500G or
+          2TiB); empty for the size of the file system of garage_data_dir.
+      garage_hostname:
+        type: str
+        description: Host name of the S3 API's Traefik router (required).
+      garage_traefik_network:
+        type: str
+        description: External network Traefik routes on.
+      garage_traefik_entrypoints:
+        type: list
+        elements: str
+        description: Entrypoints of the S3 API's router (required).
+      garage_traefik_middlewares:
+        type: list
+        elements: str
+        description: Middlewares of the S3 API's router.
+      garage_traefik_priority:
+        type: int
+        description: Priority of both routers.
+      garage_ui_hostname:
+        type: str
+        description: >-
+          Host name of the router of the web interface and the admin API;
+          empty for no such router.
+      garage_traefik_ui_entrypoints:
+        type: list
+        elements: str
+        description: Entrypoints of the web interface's router (required with garage_ui_hostname).
+      garage_traefik_ui_middlewares:
+        type: list
+        elements: str
+        description: Middlewares of the web interface's router.
+      garage_admin_local_port:
+        type: int
+        description: Port of the admin API on the host's loopback, for the role's calls.
+      garage_metadata_snapshot_interval:
+        type: str
+        description: Interval of Garage's own metadata snapshots (such as 6h); empty for none.
+      garage_buckets:
+        type: list
+        elements: dict
+        description:
+          - Buckets, each entry exactly these keys.
+          - name (required), 3 to 63 characters of a-z, 0-9, . and -.
+          - quota_size, a size such as 50G or 50GiB; omitted for none.
+          - quota_objects, a positive number; omitted for none.
+          - >-
+            state, present (default) or absent. An absent bucket is deleted when it
+            exists; one that still holds objects stops the run before any change.
+      garage_keys:
+        type: list
+        elements: dict
+        description:
+          - Access keys, each entry exactly these keys.
+          - name (required, unique).
+          - id (required), GK followed by 24 lowercase hex characters. A deleted id can never be used again.
+          - >-
+            secret (required unless absent), 64 lowercase hex characters. It cannot
+            change for an existing key: use a new id.
+          - >-
+            buckets, a list of {bucket, read, write, owner} (booleans, false by
+            default). On every run the key gets exactly these permissions on the
+            buckets of garage_buckets; its permissions on other buckets stay as they
+            are, apart from those listed here.
+          - create_bucket, true or false (default).
+          - state, present (default) or absent.
+      garage_backups_keep:
+        type: int
+        description: Number of metadata backups of updates to keep.
+      garage_health_timeout:
+        type: int
+        description: Seconds to wait for Garage to answer healthy.
