@@ -2,8 +2,8 @@
     compose would otherwise interpolate. No secret is in this file: they are
     in garage.toml, mounted read-only. -#}
 {%- macro q(value) -%}{{ (value | string | replace('$', '$$')) | to_json }}{%- endmacro -%}
-{#- A bind mount that compose must not create: a missing data directory (an
-    unmounted volume) stops the container instead of starting it empty. -#}
+{#- A bind mount whose source compose does not create: the role creates the
+    directories (files.yml) and refuses to change them once installed. -#}
 {%- macro bind(source, target, read_only=false) %}
       - type: bind
         source: {{ q(source) }}

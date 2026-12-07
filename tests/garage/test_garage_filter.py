@@ -286,5 +286,45 @@ class ChangesErrorTest(unittest.TestCase):
         self.assertIn("garage_changes_error", garage.FilterModule().filters())
 
 
+def node(role=None, total=500 * 10**9):
+    return {"id": "n1", "role": role, "dataPartition": {"total": total}}
+
+
+class LayoutRoleTest(unittest.TestCase):
+    """garage_layout_role(node, zone, capacity): the role to stage, or None."""
+
+    def test_no_role_derives_the_capacity(self):
+        self.assertEqual(garage.garage_layout_role(node(), "dc1", ""),
+                         {"id": "n1", "zone": "dc1", "capacity": 500 * 10**9, "tags": []})
+
+    def test_no_role_with_capacity(self):
+        self.assertEqual(garage.garage_layout_role(node(), "dc1", "10G")["capacity"], 10**10)
+
+    def test_derived_capacity_kept_when_the_partition_moves(self):
+        role = {"zone": "dc1", "capacity": 500 * 10**9, "tags": []}
+        self.assertIsNone(garage.garage_layout_role(node(role, total=499 * 10**9), "dc1", ""))
+
+    def test_set_capacity_changes(self):
+        role = {"zone": "dc1", "capacity": 500 * 10**9, "tags": ["x"]}
+        self.assertEqual(garage.garage_layout_role(node(role), "dc1", "10G"),
+                         {"id": "n1", "zone": "dc1", "capacity": 10**10, "tags": ["x"]})
+
+    def test_set_capacity_equal(self):
+        role = {"zone": "dc1", "capacity": 10**10, "tags": []}
+        self.assertIsNone(garage.garage_layout_role(node(role), "dc1", "10G"))
+
+    def test_zone_change_keeps_the_capacity(self):
+        role = {"zone": "dc1", "capacity": 123, "tags": []}
+        self.assertEqual(garage.garage_layout_role(node(role), "dc2", ""),
+                         {"id": "n1", "zone": "dc2", "capacity": 123, "tags": []})
+
+    def test_no_partition_size(self):
+        with self.assertRaises(garage.GarageError):
+            garage.garage_layout_role({"id": "n1", "role": None, "dataPartition": None}, "dc1", "")
+
+    def test_exported(self):
+        self.assertIn("garage_layout_role", garage.FilterModule().filters())
+
+
 if __name__ == "__main__":
     unittest.main()

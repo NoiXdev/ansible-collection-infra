@@ -215,6 +215,9 @@ test_refusals() {
   refused "garage_db_engine" -e garage_db_engine=rocksdb
   refused "garage_capacity" -e garage_capacity=lots
   refused "garage_admin_local_port" -e '{"garage_admin_local_port": 70000}'
+  # Directories inside each other.
+  refused "garage_meta_dir" -e garage_meta_dir=/srv/garage -e garage_data_dir=/srv/garage/data
+  refused "garage_data_dir" -e garage_data_dir=/opt/garage/data
   # The messages of garage_check come through as they are.
   refused "garage_buckets entry 'Ab'" -e '{"garage_buckets": [{"name": "Ab"}]}'
   refused "garage_keys entry 'app': secret" \
@@ -281,6 +284,13 @@ test_install() {
   h docker inspect "$(garage_cid)" | grep -q 'routers.garage-ui' && fail "the container still has UI router labels"
   [ "$(status_of http://127.0.0.1:3903/health)" = 200 ] || fail "/health on loopback is not 200 without the UI"
   role_converge_unchanged -e garage_capacity=10G
+
+  # The directories of an installed node stay: Garage would start empty.
+  role_converge_fails -e garage_capacity=10G -e garage_meta_dir=/srv/other/meta
+  expect_in_log "garage_meta_dir"
+  role_converge_fails -e garage_capacity=10G -e garage_data_dir=/srv/other/data
+  expect_in_log "garage_data_dir"
+  h test ! -e /srv/other || fail "a refused directory change created /srv/other"
 
   # A fresh install with sqlite; the engine of an installed node stays.
   remove_garage
@@ -567,7 +577,30 @@ test_noop_down() {
   [ "$(h docker inspect -f '{{.State.Running}}' "$(garage_cid)")" = false ] || fail "the run started Garage"
   h docker start "$(garage_cid)" >/dev/null
   role_converge_unchanged
+
+  # Removed with docker compose down: the next run starts it again.
+  h docker compose --project-directory "$app_dir" down >/dev/null 2>&1
+  role_converge
+  [ "$(h docker inspect -f '{{.State.Running}}' "$(garage_cid)")" = true ] || fail "Garage is not running after compose down"
+  role_converge_unchanged
+
+  # An update that stopped after its container was removed: the run names the
+  # marker of the update, not the layout.
+  h docker compose --project-directory "$app_dir" down >/dev/null 2>&1
+  h sh -c "printf 'from: v2.5.0\nto: v2.6.0\nbackup: /opt/garage/backups/x\n' >$app_dir/update-in-progress"
+  role_converge_fails
+  expect_in_log "update-in-progress"
+  h rm -f "$app_dir/update-in-progress"
   remove_garage
+
+  # A first install whose start fails (the Traefik network is missing) works
+  # on the next run.
+  h docker network create garage-test-net >/dev/null
+  role_converge_fails -e garage_traefik_network=garage-missing-net
+  role_converge -e garage_traefik_network=garage-test-net
+  role_converge_unchanged -e garage_traefik_network=garage-test-net
+  remove_garage
+  h docker network rm garage-test-net >/dev/null
 }
 
 # All scenarios by default; NOIXDEV_INFRA_GARAGE_TESTS="refusals" runs only

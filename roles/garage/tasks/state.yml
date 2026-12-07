@@ -1,11 +1,14 @@
 ---
 # Reads the host and sets garage_state: install (no Garage), update (the pin
 # is newer than the installed version), reconfigure (the compose file or
-# garage.toml differs from the settings, or a restart is pending) or noop.
+# garage.toml differs from the settings, a restart is pending, or the files
+# are there without a container: a first start that failed, or docker
+# compose down) or noop.
 # Also sets garage_installed_version (the tag of the compose file on disk),
 # garage_running, garage_config_changed and garage_marker (the marker of a
 # failed update). Changes nothing; refuses an installation laid out otherwise
-# than the role expects, a change of the metadata engine, a downgrade, the
+# than the role expects, a change of the metadata engine or of the data
+# directories, a downgrade, the
 # version of a failed update (every version after a failed rollback) and an
 # update that did not finish.
 
@@ -61,53 +64,8 @@
          | map(attribute='Labels') | map('regex_findall', 'com\.docker\.compose\.service=([^,]*)')
          | map('join', ',') | sort }}
 
-- name: Check the layout of the installation
-  ansible.builtin.assert:
-    that:
-      - garage_compose_read.content is defined
-      - garage_config_read.content is defined
-      - garage_found == ['garage']
-      - garage_installed_version is match('^v\d+\.\d+\.\d+$')
-    fail_msg: >-
-      The Garage installation in {{ garage_dir }} is not laid out as the role
-      expects, so the role changes nothing. Expected: {{ garage_compose_file }}
-      with the image {{ garage_image }}:vX.Y.Z, {{ garage_config_file }} and
-      one container of the compose project {{ garage_project }}, service
-      garage. Found: the compose file
-      {{ 'present' if garage_compose_read.content is defined else 'missing' }},
-      garage.toml {{ 'present' if garage_config_read.content is defined else 'missing' }}
-      and the services {{ garage_found | join(', ') or 'none' }}.
-    quiet: true
-  when: garage_installed
-
-- name: Read the installed Garage
-  when: garage_installed
-  block:
-    - name: Note the installed Garage
-      ansible.builtin.set_fact:
-        garage_running: >-
-          {{ garage_containers | selectattr('State', 'equalto', 'running') | list | length > 0 }}
-        garage_config_changed: >-
-          {{ (garage_config_read.content | b64decode) != lookup('ansible.builtin.template', 'garage.toml.j2') }}
-        garage_installed_engine: >-
-          {{ garage_config_read.content | b64decode
-             | regex_findall('(?m)^db_engine = "([a-z]+)"') | default([''], true) | first }}
-      no_log: true
-
-    # The other engine would start on an empty metadata directory of its
-    # own: every bucket and key would be gone from Garage.
-    - name: Refuse a change of the metadata engine
-      ansible.builtin.fail:
-        msg: >-
-          garage_db_engine is {{ garage_db_engine }}, but Garage in
-          {{ garage_dir }} keeps its metadata in {{ garage_installed_engine }}.
-          The role does not switch the engine of an installed node: Garage
-          would start on empty metadata. Convert it by hand (garage
-          convert-db, with Garage stopped) and then set garage_db_engine, or
-          set it back to {{ garage_installed_engine }}. The role changes
-          nothing.
-      when: garage_installed_engine != garage_db_engine
-
+# First: after an update that stopped halfway the layout may look wrong
+# (no container), and the marker's message is the one that says what to do.
 - name: Read the markers of an update
   when: garage_installed
   block:
@@ -167,21 +125,105 @@
           or garage_marker.rolled_back_to | default(none) is none
           or garage_marker.failed_version == garage_version
 
-    - name: Refuse a downgrade
+- name: Check the layout of the installation
+  ansible.builtin.assert:
+    that:
+      - garage_compose_read.content is defined
+      - garage_config_read.content is defined
+      - garage_found in [[], ['garage']]
+      - garage_installed_version is match('^v\d+\.\d+\.\d+$')
+    fail_msg: >-
+      The Garage installation in {{ garage_dir }} is not laid out as the role
+      expects, so the role changes nothing. Expected: {{ garage_compose_file }}
+      with the image {{ garage_image }}:vX.Y.Z, {{ garage_config_file }} and
+      at most one container of the compose project {{ garage_project }},
+      service garage. Found: the compose file
+      {{ 'present' if garage_compose_read.content is defined else 'missing' }},
+      garage.toml {{ 'present' if garage_config_read.content is defined else 'missing' }}
+      and the services {{ garage_found | join(', ') or 'none' }}.
+    quiet: true
+  when: garage_installed
+
+- name: Read the installed Garage
+  when: garage_installed
+  block:
+    - name: Note the installed Garage
+      ansible.builtin.set_fact:
+        garage_running: >-
+          {{ garage_containers | selectattr('State', 'equalto', 'running') | list | length > 0 }}
+        garage_config_changed: >-
+          {{ (garage_config_read.content | b64decode) != lookup('ansible.builtin.template', 'garage.toml.j2') }}
+        garage_installed_engine: >-
+          {{ garage_config_read.content | b64decode
+             | regex_findall('(?m)^db_engine = "([a-z]+)"') | default([''], true) | first }}
+      no_log: true
+
+    # The other engine would start on an empty metadata directory of its
+    # own: every bucket and key would be gone from Garage.
+    - name: Refuse a change of the metadata engine
       ansible.builtin.fail:
         msg: >-
-          garage_version {{ garage_version }} is older than the running version
-          {{ garage_installed_version }} in {{ garage_dir }}; the role refuses
-          to downgrade, Garage does not migrate its metadata down. Set
-          garage_version to {{ garage_installed_version }} or newer.
-      when: garage_version[1:] is version(garage_installed_version[1:], '<')
+          garage_db_engine is {{ garage_db_engine }}, but Garage in
+          {{ garage_dir }} keeps its metadata in {{ garage_installed_engine }}.
+          The role does not switch the engine of an installed node: Garage
+          would start on empty metadata. Convert it by hand (garage
+          convert-db, with Garage stopped) and then set garage_db_engine, or
+          set it back to {{ garage_installed_engine }}. The role changes
+          nothing.
+      when: garage_installed_engine != garage_db_engine
+
+    - name: Note the directories of the installed Garage
+      ansible.builtin.set_fact:
+        garage_installed_dirs: >-
+          {%- set volumes = ((garage_compose_before | from_yaml).services | default({})).garage.volumes | default([]) -%}
+          {%- set out = {} -%}
+          {%- for v in volumes if v is mapping and v.target is defined -%}
+          {%-   set _ = out.update({v.target: v.source}) -%}
+          {%- endfor -%}
+          {{ out }}
+
+    # A new directory would be empty: Garage would start without its buckets
+    # and keys (the role would create the managed ones again, empty).
+    - name: Refuse a change of the data directories
+      ansible.builtin.fail:
+        msg: >-
+          {{ item.name }} is {{ item.path }}, but Garage in {{ garage_dir }}
+          keeps its {{ item.what }} in {{ item.installed }}. The role does not
+          move the directories of an installed node: Garage would start
+          empty there. Stop Garage, move {{ item.installed }} to {{ item.path }}
+          by hand and run the role again, or set {{ item.name }} back to
+          {{ item.installed }}. The role changes nothing.
+      loop:
+        - name: garage_meta_dir
+          what: metadata
+          path: "{{ garage_meta_dir }}"
+          installed: "{{ garage_installed_dirs[garage_container_meta_dir] | default(garage_meta_dir) }}"
+        - name: garage_data_dir
+          what: data
+          path: "{{ garage_data_dir }}"
+          installed: "{{ garage_installed_dirs[garage_container_data_dir] | default(garage_data_dir) }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: item.installed != item.path
+
+- name: Refuse a downgrade
+  ansible.builtin.fail:
+    msg: >-
+      garage_version {{ garage_version }} is older than the running version
+      {{ garage_installed_version }} in {{ garage_dir }}; the role refuses
+      to downgrade, Garage does not migrate its metadata down. Set
+      garage_version to {{ garage_installed_version }} or newer.
+  when:
+    - garage_installed
+    - garage_version[1:] is version(garage_installed_version[1:], '<')
 
 - name: Decide what to do
   ansible.builtin.set_fact:
     garage_state: >-
       {{ 'install' if not garage_installed
          else 'update' if garage_version[1:] is version(garage_installed_version[1:], '>')
-         else 'reconfigure' if garage_compose_before != garage_compose
+         else 'reconfigure' if garage_containers | length == 0
+                              or garage_compose_before != garage_compose
                               or garage_config_changed
                               or garage_restart_read.stat.exists
          else 'noop' }}

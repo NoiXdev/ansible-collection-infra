@@ -281,6 +281,30 @@ def garage_changes(current, buckets, keys):
     return creates + quotas + key_calls + deletes
 
 
+def garage_layout_role(node, zone, capacity):
+    """The role to stage for this node, or None when it has the right one.
+
+    node is this node's entry of GetClusterStatus. With capacity empty the
+    capacity is the size of the data partition, taken only when the node has
+    no role yet: on pooled file systems (ZFS) that size moves with every
+    write elsewhere in the pool, and a capacity on one node is only a weight.
+    """
+    role = node.get("role")
+    wanted = garage_size(capacity) if capacity not in (None, "") else None
+    if role is None:
+        if wanted is None:
+            wanted = (node.get("dataPartition") or {}).get("total") or 0
+            if wanted <= 0:
+                raise GarageError("Garage reports no size of its data partition, so the role cannot derive the"
+                                  " capacity of the node. Set garage_capacity (such as 500G)")
+        return {"id": node["id"], "zone": zone, "capacity": int(wanted), "tags": []}
+    if wanted is None:
+        wanted = role.get("capacity")
+    if role.get("zone") == zone and role.get("capacity") == wanted:
+        return None
+    return {"id": node["id"], "zone": zone, "capacity": int(wanted), "tags": role.get("tags") or []}
+
+
 def garage_changes_error(current, buckets, keys):
     """The message with which garage_changes refuses, or "" when it does not.
 
@@ -300,4 +324,4 @@ class FilterModule:
 
     def filters(self):
         return {"garage_size": garage_size, "garage_check": garage_check, "garage_changes": garage_changes,
-                "garage_changes_error": garage_changes_error}
+                "garage_changes_error": garage_changes_error, "garage_layout_role": garage_layout_role}

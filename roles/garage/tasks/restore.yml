@@ -1,13 +1,15 @@
 ---
-# Garage back on garage_backup: the failed version stopped and removed, its
+# Garage back on garage_backup: the failed version stopped, its
 # metadata copied aside into the backup (meta-failed), the copy put back with
 # the compose file and garage.toml of the backup, and the old version started
 # and checked. Sets garage_healthy and garage_health_lines.
 
+# Stopped, not removed: a rollback that stops here leaves a container, and
+# the next run reads the marker of the update.
 - name: Stop the failed version
   community.docker.docker_compose_v2:
     project_src: "{{ garage_dir }}"
-    state: absent
+    state: stopped
   failed_when: false
 
 # Contents only: garage_meta_dir may be a mount point of its own.

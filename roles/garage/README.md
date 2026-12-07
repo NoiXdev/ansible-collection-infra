@@ -25,7 +25,7 @@ Docker comes from the playbook (the `docker` role); the role checks for it.
 | `garage_admin_token` | required | Token of the admin API and the web interface, 32 or more characters of `A-Za-z0-9+/=._~-` (`openssl rand -base64 32`) |
 | `garage_region` | `garage` | The S3 region clients name |
 | `garage_zone` | `dc1` | The node's zone in the layout |
-| `garage_capacity` | the data partition | The node's capacity in the layout, bytes or a size (`500G`, `2TiB`); a weight, not a quota |
+| `garage_capacity` | the data partition | The node's capacity in the layout, bytes or a size (`500G`, `2TiB`); a weight, not a quota. Without it the size of the data partition is taken once, when the node gets its role |
 | `garage_hostname` | required | The host name Traefik routes to the S3 API |
 | `garage_traefik_network` | `proxy` | Traefik's network |
 | `garage_traefik_entrypoints` | required | Entrypoints of the S3 router |
@@ -123,6 +123,8 @@ buckets to a second instance.
 
 - One node, one copy of every object (`replication_factor = 1`).
 - A change of `garage_db_engine` on an installed node is refused (convert with
-  `garage convert-db` by hand).
+  `garage convert-db` by hand), and so is a change of `garage_data_dir` or
+  `garage_meta_dir` (move the directory by hand with Garage stopped). The
+  three directories must not lie inside each other.
 - A run without changes starts nothing: a stopped Garage fails the run with
   its service named.

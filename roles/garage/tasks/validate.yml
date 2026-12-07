@@ -123,6 +123,33 @@
       and garage_health_timeout must be positive. The role changes nothing.
     quiet: true
 
+# An update copies garage_meta_dir into garage_dir/backups, and a rollback
+# empties garage_meta_dir before it copies the backup back: none of the three
+# may lie inside another.
+- name: Check that the directories lie apart
+  ansible.builtin.assert:
+    that: garage_dirs_nested | length == 0
+    fail_msg: >-
+      garage_dir ({{ garage_dir }}), garage_data_dir ({{ garage_data_dir }})
+      and garage_meta_dir ({{ garage_meta_dir }}) must not lie inside each
+      other: {{ garage_dirs_nested | join('; ') }}. An update copies
+      garage_meta_dir into the backups of garage_dir, and a rollback empties
+      it before it copies the backup back. The role changes nothing.
+    quiet: true
+  vars:
+    garage_dirs_nested: >-
+      {%- set dirs = {'garage_dir': garage_dir, 'garage_data_dir': garage_data_dir,
+                      'garage_meta_dir': garage_meta_dir} -%}
+      {%- set out = [] -%}
+      {%- for outer, outer_path in dirs.items() -%}
+      {%-   for inner, inner_path in dirs.items() if inner != outer -%}
+      {%-     if ((inner_path | regex_replace('/+$', '')) ~ '/').startswith((outer_path | regex_replace('/+$', '')) ~ '/') -%}
+      {%-       set _ = out.append(inner ~ ' is inside ' ~ outer) -%}
+      {%-     endif -%}
+      {%-   endfor -%}
+      {%- endfor -%}
+      {{ out }}
+
 - name: Check garage_admin_local_port
   ansible.builtin.assert:
     that:

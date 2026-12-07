@@ -1,8 +1,8 @@
 ---
 # Gives this node its role in the cluster layout: zone garage_zone and the
-# capacity garage_capacity, or the size of the data partition without it. A
-# node without a role, or with another zone or capacity, gets the role staged
-# and a new layout version applied. Every call carries the admin token, so
+# capacity garage_capacity, or without it the size of the data partition when
+# the node gets its first role. A node without a role, or with another zone or
+# capacity, gets the role staged and a new layout version applied. Every call carries the admin token, so
 # each runs without a log; the failures say what Garage answered.
 
 - name: Note when the wait for the admin API starts
@@ -48,29 +48,15 @@
   vars:
     garage_node_id: "{{ garage_node_info.json.success.keys() | first }}"
 
+# Empty when the node has its role. A derived capacity (garage_capacity
+# empty) is taken only for a node without a role: the size of a pooled file
+# system (ZFS) moves with every write elsewhere in the pool.
 - name: Note the role the node should have
   ansible.builtin.set_fact:
-    garage_node_role:
-      id: "{{ garage_node.id }}"
-      zone: "{{ garage_zone }}"
-      capacity: >-
-        {{ (garage_capacity | noixdev.infra.garage_size) if garage_capacity | string | length > 0
-           else (garage_node.dataPartition | default({}, true)).total | default(0) }}
-      tags: "{{ (garage_node.role | default({}, true)).tags | default([]) }}"
-
-- name: Check the capacity
-  ansible.builtin.assert:
-    that: garage_node_role.capacity | int > 0
-    fail_msg: >-
-      Garage reports no size of its data partition, so the role cannot derive
-      the capacity of the node. Set garage_capacity (such as 500G).
-    quiet: true
+    garage_node_role: "{{ garage_node | noixdev.infra.garage_layout_role(garage_zone, garage_capacity) | default({}, true) }}"
 
 - name: Apply the role of this node
-  when: >-
-    garage_node.role is none
-    or garage_node.role.zone != garage_node_role.zone
-    or garage_node.role.capacity | int != garage_node_role.capacity | int
+  when: garage_node_role | length > 0
   block:
     - name: Read the cluster layout
       ansible.builtin.uri:
