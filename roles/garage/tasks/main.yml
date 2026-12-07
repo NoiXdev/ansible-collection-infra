@@ -49,6 +49,10 @@
       see docker compose logs in {{ garage_dir }}.
   when: not garage_healthy
 
+# Healthy: the buckets and keys of the variables.
+- name: Apply the buckets and keys
+  ansible.builtin.include_tasks: objects.yml
+
 # Reached only by a run that ended healthy, which (re)started Garage on the
 # files as they are: a restart a stopped reconfigure left pending is done.
 - name: Remove the marker of a pending restart

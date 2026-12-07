@@ -13,6 +13,12 @@
 #             with sqlite, whose engine the role then does not switch
 #   noop_down a run without changes over a stopped container fails, naming
 #             the service, and starts nothing
+#   objects   buckets, keys and permissions from the variables, S3 through
+#             Traefik with the AWS CLI; changes made by hand on managed keys
+#             reverted, unmanaged buckets and keys (a bucket a key made through
+#             S3 among them) left alone; quotas removed; absent buckets and
+#             keys deleted, a bucket with an object refused before any change;
+#             a changed key secret refused
 # Each scenario but refusals removes its installation at the end.
 # Every converge runs at -v, and its output must not hold a test secret; every
 # successful converge of a scenario is repeated and must change nothing.
@@ -39,8 +45,19 @@ app_dir=/opt/garage
 # Generated for this run, so that no test secret lives in the repository.
 rpc_secret="$(openssl rand -hex 32)"
 admin_token="$(openssl rand -base64 32)"
+# Key IDs and secrets of the objects scenario: app, ops and third are
+# managed, manual is made by hand; app_secret_new replaces app's secret.
+app_id="GK$(openssl rand -hex 12)"
+ops_id="GK$(openssl rand -hex 12)"
+third_id="GK$(openssl rand -hex 12)"
+manual_id="GK$(openssl rand -hex 12)"
+app_secret="$(openssl rand -hex 32)"
+ops_secret="$(openssl rand -hex 32)"
+third_secret="$(openssl rand -hex 32)"
+manual_secret="$(openssl rand -hex 32)"
+app_secret_new="$(openssl rand -hex 32)"
 # No converge's output may hold one of these.
-secrets=("$rpc_secret" "$admin_token")
+secrets=("$rpc_secret" "$admin_token" "$app_secret" "$ops_secret" "$third_secret" "$manual_secret" "$app_secret_new")
 
 cleanup() {
   [ "${KEEP:-0}" = 1 ] || [ -z "$host" ] || docker rm -f -v "$host" >/dev/null 2>&1 || true
@@ -270,6 +287,170 @@ test_install() {
   remove_garage
 }
 
+# objects_vars <variant>: garage_buckets and garage_keys of the objects
+# scenario in a file of mode 0600; prints its path. Variants, each on top of
+# the one before: base, noquota (photos without its quota), absent (logs and
+# third absent), photos_absent (photos absent while it holds an object, and a
+# quota on media), secret (absent with another secret for app).
+objects_vars() {
+  local file="$out/objects-$1.json"
+  (
+    umask 077
+    env "VARIANT=$1" "APP_ID=$app_id" "OPS_ID=$ops_id" "THIRD_ID=$third_id" \
+      "APP_SECRET=$app_secret" "OPS_SECRET=$ops_secret" "THIRD_SECRET=$third_secret" \
+      "APP_SECRET_NEW=$app_secret_new" python3 -c '
+import json, os
+e, v = os.environ, os.environ["VARIANT"]
+order = ["base", "noquota", "absent", "photos_absent", "secret"]
+at = order.index(v)
+photos = {"name": "photos"} if at >= 1 else {"name": "photos", "quota_size": "1G"}
+if v == "photos_absent":
+    photos = {"name": "photos", "state": "absent"}
+logs = {"name": "logs", "state": "absent"} if at >= 2 else {"name": "logs"}
+media = {"name": "media", "quota_objects": 10} if v == "photos_absent" else {"name": "media"}
+app = {"name": "app", "id": e["APP_ID"], "secret": e["APP_SECRET_NEW"] if v == "secret" else e["APP_SECRET"],
+       "buckets": [] if v == "photos_absent" else [{"bucket": "photos", "read": True, "write": True}]}
+ops = {"name": "ops", "id": e["OPS_ID"], "secret": e["OPS_SECRET"], "create_bucket": True,
+       "buckets": [] if at >= 2 else [{"bucket": "logs", "owner": True}]}
+third = {"name": "third", "id": e["THIRD_ID"], "secret": e["THIRD_SECRET"]}
+if at >= 2:
+    third = {"name": "third", "id": e["THIRD_ID"], "state": "absent"}
+print(json.dumps({"garage_buckets": [photos, logs, media], "garage_keys": [app, ops, third]}))' >"$file"
+  )
+  echo "$file"
+}
+
+# s3 <key id> <secret> <aws args...>: the AWS CLI in a container on the test
+# host, against the S3 hostname through Traefik (path-style requests).
+s3() {
+  local id="$1" secret="$2"
+  shift 2
+  docker exec -e "AWS_ACCESS_KEY_ID=$id" -e "AWS_SECRET_ACCESS_KEY=$secret" "$host" \
+    docker run --rm --network host --add-host s3.garage.test:127.0.0.1 \
+    -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION=garage \
+    -e AWS_CONFIG_FILE=/aws/config -v /root/aws:/aws:ro \
+    amazon/aws-cli --endpoint-url http://s3.garage.test "$@"
+}
+
+# api_status <call>: the HTTP status of a GET of the admin API.
+api_status() {
+  h sh -c 'curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $(cat /root/garage-token)" \
+    "http://127.0.0.1:3903/v2/$1"' _ "$1"
+}
+
+# local_bucket <key id> <alias>: the id of the bucket a key made through S3,
+# which has only a local alias of that key (no global one).
+local_bucket() {
+  api ListBuckets | python3 -c '
+import json, sys
+for b in json.load(sys.stdin):
+    if {"accessKeyId": sys.argv[1], "alias": sys.argv[2]} in b.get("localAliases", []):
+        print(b["id"])' "$1" "$2"
+}
+
+# bucket_perms <bucket> <key id>: "read write owner" of the key on the
+# bucket (a global alias, or id=<bucket id>), as true/false, or "none"
+# without any.
+bucket_perms() {
+  local query="globalAlias=$1"
+  case "$1" in id=*) query="$1" ;; esac
+  api "GetBucketInfo?$query" | python3 -c '
+import json, sys
+info = json.load(sys.stdin)
+for k in info["keys"]:
+    if k["accessKeyId"] == sys.argv[1]:
+        p = k["permissions"]
+        print(str(p["read"]).lower(), str(p["write"]).lower(), str(p["owner"]).lower())
+        break
+else:
+    print("none")' "$2"
+}
+
+# bucket_field <bucket> <python expression over info>: one value of
+# GetBucketInfo.
+bucket_field() {
+  api "GetBucketInfo?globalAlias=$1" | python3 -c 'import json, sys; info = json.load(sys.stdin); print(eval(sys.argv[1]))' "$2"
+}
+
+test_objects() {
+  echo "== objects (ubuntu $1)"
+  h docker pull -q amazon/aws-cli >/dev/null
+  h sh -c 'mkdir -p /root/aws && printf "[default]\ns3 =\n    addressing_style = path\n" >/root/aws/config'
+  local vars
+  vars="$(objects_vars base)"
+  role_converge -e "@$vars"
+  role_converge_unchanged -e "@$vars"
+
+  # app reads and writes photos, and nothing on logs.
+  s3 "$app_id" "$app_secret" s3api put-object --bucket photos --key a.txt --body /etc/hostname >/dev/null \
+    || fail "app cannot write to photos"
+  s3 "$app_id" "$app_secret" s3api get-object --bucket photos --key a.txt /tmp/a.txt >/dev/null \
+    || fail "app cannot read from photos"
+  if s3 "$app_id" "$app_secret" s3api put-object --bucket logs --key a.txt --body /etc/hostname >/dev/null 2>&1; then
+    fail "app can write to logs"
+  fi
+  [ "$(bucket_perms photos "$app_id")" = "true true false" ] || fail "app on photos: $(bucket_perms photos "$app_id")"
+  [ "$(bucket_perms logs "$ops_id")" = "false false true" ] || fail "ops on logs: $(bucket_perms logs "$ops_id")"
+  [ "$(bucket_field photos 'info["quotas"]["maxSize"]')" = 1000000000 ] || fail "the quota of photos is not 1G"
+
+  # By hand: owner for app on photos, app renamed, a bucket and a key of
+  # their own; ops makes a bucket through S3.
+  local photos_id
+  photos_id="$(bucket_field photos 'info["id"]')"
+  api AllowBucketKey "{\"bucketId\": \"$photos_id\", \"accessKeyId\": \"$app_id\", \"permissions\": {\"owner\": true}}" >/dev/null
+  api "UpdateKey?id=$app_id" '{"name": "x"}' >/dev/null
+  api CreateBucket '{"globalAlias": "manual"}' >/dev/null
+  api ImportKey "{\"accessKeyId\": \"$manual_id\", \"secretAccessKey\": \"$manual_secret\", \"name\": \"manual\"}" >/dev/null
+  local manual_bid
+  manual_bid="$(bucket_field manual 'info["id"]')"
+  api AllowBucketKey "{\"bucketId\": \"$manual_bid\", \"accessKeyId\": \"$manual_id\", \"permissions\": {\"read\": true, \"write\": true}}" >/dev/null
+  s3 "$ops_id" "$ops_secret" s3api create-bucket --bucket ops-own >/dev/null || fail "ops cannot create a bucket"
+
+  role_converge -e "@$vars"
+  [ "$(bucket_perms photos "$app_id")" = "true true false" ] || fail "app's owner on photos stayed: $(bucket_perms photos "$app_id")"
+  api "GetKeyInfo?id=$app_id" | grep -q '"name": *"app"' || fail "app was not renamed back"
+  [ "$(bucket_perms manual "$manual_id")" = "true true false" ] || fail "the manual key lost its rights on manual"
+  [ "$(api_status "GetKeyInfo?id=$manual_id")" = 200 ] || fail "the manual key is gone"
+  role_converge_unchanged -e "@$vars"
+  local own
+  own="id=$(local_bucket "$ops_id" ops-own)"
+  [ "$own" != "id=" ] || fail "the bucket ops made through S3 is gone"
+  [ "$(bucket_perms "$own" "$ops_id")" = "true true true" ] || fail "ops on ops-own: $(bucket_perms "$own" "$ops_id")"
+
+  # The quota of photos removed.
+  vars="$(objects_vars noquota)"
+  role_converge -e "@$vars"
+  [ "$(bucket_field photos 'info["quotas"]["maxSize"]')" = None ] || fail "the quota of photos is still set"
+  role_converge_unchanged -e "@$vars"
+
+  # logs (empty) and third deleted.
+  vars="$(objects_vars absent)"
+  role_converge -e "@$vars"
+  [ "$(api_status "GetBucketInfo?globalAlias=logs")" = 404 ] || fail "logs is still there"
+  [ "$(api_status "GetKeyInfo?id=$third_id")" = 404 ] || fail "third is still there"
+  role_converge_unchanged -e "@$vars"
+
+  # photos holds an object: refused, and media's new quota not applied.
+  vars="$(objects_vars photos_absent)"
+  role_converge_fails -e "@$vars"
+  expect_in_log "'photos'"
+  [ "$(api_status "GetBucketInfo?globalAlias=photos")" = 200 ] || fail "photos was deleted"
+  [ "$(bucket_field media 'info["quotas"]["maxObjects"]')" = None ] || fail "the refused run set media's quota"
+  [ "$(bucket_perms photos "$app_id")" = "true true false" ] || fail "the refused run changed app's rights"
+
+  # Another secret for app's key ID: refused.
+  vars="$(objects_vars secret)"
+  role_converge_fails -e "@$vars"
+  expect_in_log "'app'"
+  s3 "$app_id" "$app_secret" s3api get-object --bucket photos --key a.txt /tmp/a.txt >/dev/null \
+    || fail "app's secret changed"
+
+  # Every scenario log and file of this run holds no secret.
+  local f
+  for f in "$out"/*.log; do expect_no_secrets "$f" "$f"; done
+  remove_garage
+}
+
 test_noop_down() {
   echo "== noop_down (ubuntu $1)"
   role_converge
@@ -286,7 +467,7 @@ test_noop_down() {
 # All scenarios by default; NOIXDEV_INFRA_GARAGE_TESTS="refusals" runs only
 # these. A new scenario is a test_<name> function and one line in the case
 # below.
-all_scenarios="refusals install noop_down"
+all_scenarios="refusals install noop_down objects"
 scenarios="${NOIXDEV_INFRA_GARAGE_TESTS:-$all_scenarios}"
 for ubuntu in $releases; do
   out="$tests/output/garage-$ubuntu"
@@ -297,6 +478,7 @@ for ubuntu in $releases; do
       refusals) test_refusals "$ubuntu" ;;
       install) test_install "$ubuntu" ;;
       noop_down) test_noop_down "$ubuntu" ;;
+      objects) test_objects "$ubuntu" ;;
       *) fail "unknown scenario $scenario ($all_scenarios)" ;;
     esac
   done

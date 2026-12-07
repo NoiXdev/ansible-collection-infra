@@ -281,8 +281,23 @@ def garage_changes(current, buckets, keys):
     return creates + quotas + key_calls + deletes
 
 
+def garage_changes_error(current, buckets, keys):
+    """The message with which garage_changes refuses, or "" when it does not.
+
+    The inputs hold secrets, so the task that reads them runs without a log,
+    which would hide a refusal; this hands its message (which holds no
+    secret) to a task that fails with it.
+    """
+    try:
+        garage_changes(current, buckets, keys)
+    except GarageError as err:
+        return getattr(err, "message", None) or str(err)
+    return ""
+
+
 class FilterModule:
     """Ansible filter plugin entry point."""
 
     def filters(self):
-        return {"garage_size": garage_size, "garage_check": garage_check, "garage_changes": garage_changes}
+        return {"garage_size": garage_size, "garage_check": garage_check, "garage_changes": garage_changes,
+                "garage_changes_error": garage_changes_error}

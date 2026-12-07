@@ -264,5 +264,27 @@ class ChangesTest(unittest.TestCase):
         self.assertEqual(got, ["CreateBucket", "ImportKey", "DeleteKey", "DeleteBucket"])
 
 
+class ChangesErrorTest(unittest.TestCase):
+    """garage_changes_error: the refusal of garage_changes as text, so that a
+    task without a log can hand it to one that fails with it."""
+
+    def test_none(self):
+        self.assertEqual(garage.garage_changes_error(current(), [{"name": "photos"}], [key()]), "")
+
+    def test_secret_mismatch(self):
+        cur = current([bucket("photos")], [key_info(secret=SECRET2, buckets=[("photos", perms(True))])])
+        got = garage.garage_changes_error(cur, [{"name": "photos"}], [key()])
+        self.assertIn("'app'", got)
+        self.assertNotIn(SECRET, got)
+        self.assertNotIn(SECRET2, got)
+
+    def test_absent_bucket_with_objects(self):
+        cur = current([bucket("logs", objects=3)])
+        self.assertIn("'logs'", garage.garage_changes_error(cur, [{"name": "logs", "state": "absent"}], []))
+
+    def test_exported(self):
+        self.assertIn("garage_changes_error", garage.FilterModule().filters())
+
+
 if __name__ == "__main__":
     unittest.main()

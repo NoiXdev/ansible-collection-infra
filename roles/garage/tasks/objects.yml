@@ -1,0 +1,12 @@
+---
+# Brings the buckets and keys of garage_buckets and garage_keys to the
+# variables through the admin API on loopback. A bucket the run creates has
+# no id before it exists, so objects_pass.yml runs a second time after a pass
+# that created one: the quotas and permissions that need its id come then.
+
+- name: Apply the buckets and keys
+  ansible.builtin.include_tasks: objects_pass.yml
+
+- name: Apply what needs the new buckets
+  ansible.builtin.include_tasks: objects_pass.yml
+  when: garage_objects_calls | selectattr('call', 'equalto', 'CreateBucket') | list | length > 0

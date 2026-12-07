@@ -1,0 +1,102 @@
+---
+# One pass: read every bucket (ids, names, object counts, quotas, the keys
+# with access) and every key of garage_keys (with its secret, to compare it),
+# then make the calls garage_changes lists. Every call carries the admin
+# token and the key reads and imports a secret, so all run without a log; a
+# refusal and the report say what they need without secrets.
+
+- name: List the buckets
+  ansible.builtin.uri:
+    url: "{{ garage_api }}/ListBuckets"
+    headers:
+      Authorization: "Bearer {{ garage_admin_token }}"
+  register: garage_bucket_list
+  no_log: true
+
+- name: Read the buckets
+  ansible.builtin.uri:
+    url: "{{ garage_api }}/GetBucketInfo?id={{ item.id }}"
+    headers:
+      Authorization: "Bearer {{ garage_admin_token }}"
+  loop: "{{ garage_bucket_list.json }}"
+  register: garage_bucket_infos
+  no_log: true
+
+- name: Read the keys of garage_keys
+  ansible.builtin.uri:
+    url: "{{ garage_api }}/GetKeyInfo?id={{ item.id }}&showSecretKey=true"
+    headers:
+      Authorization: "Bearer {{ garage_admin_token }}"
+    status_code: [200, 404]
+  loop: "{{ garage_keys }}"
+  register: garage_key_infos
+  no_log: true
+
+- name: Note the buckets and keys on the server
+  ansible.builtin.set_fact:
+    garage_objects_current:
+      buckets: "{{ garage_bucket_infos.results | map(attribute='json') | list }}"
+      keys: >-
+        {{ dict(garage_key_infos.results | selectattr('status', 'equalto', 200)
+                | map(attribute='json') | map(attribute='accessKeyId')
+                | zip(garage_key_infos.results | selectattr('status', 'equalto', 200)
+                      | map(attribute='json'))) }}
+  no_log: true
+
+# A refusal is decided before any call: a key whose secret differs, an
+# absent bucket that holds objects.
+- name: Check the changes
+  ansible.builtin.set_fact:
+    garage_objects_error: >-
+      {{ garage_objects_current | noixdev.infra.garage_changes_error(garage_buckets, garage_keys) }}
+  no_log: true
+
+- name: Refuse the changes
+  ansible.builtin.fail:
+    msg: >-
+      {{ garage_objects_error | regex_replace('[.]$', '') }}. The role changes
+      no bucket and no key.
+  when: garage_objects_error | length > 0
+
+- name: Note the changes
+  ansible.builtin.set_fact:
+    garage_objects_calls: "{{ garage_objects_current | noixdev.infra.garage_changes(garage_buckets, garage_keys) }}"
+  no_log: true
+
+- name: Make the changes
+  ansible.builtin.uri:
+    url: >-
+      {{ garage_api }}/{{ item.call }}{{ ('?' ~ (item.query | urlencode)) if item.query | default({}) | length > 0 else '' }}
+    method: POST
+    headers:
+      Authorization: "Bearer {{ garage_admin_token }}"
+    body_format: json
+    body: "{{ item.body | default(omit) }}"
+  loop: "{{ garage_objects_calls }}"
+  loop_control:
+    label: "{{ item.label }}"
+  register: garage_objects_made
+  changed_when: true
+  failed_when: false
+  no_log: true
+
+- name: Report the changes
+  ansible.builtin.debug:
+    msg: "{{ garage_objects_calls | map(attribute='label') | list }}"
+  when: garage_objects_calls | length > 0
+
+- name: Fail when a change was not made
+  ansible.builtin.fail:
+    msg: >-
+      Garage refused changes: {{ garage_objects_failed | join('; ') }}.
+      The other changes were made; the next run tries these again.
+  vars:
+    garage_objects_failed: >-
+      {%- set out = [] -%}
+      {%- for call, made in garage_objects_calls | zip(garage_objects_made.results | default([]))
+            if made.status | default(-1) != 200 -%}
+      {%-   set _ = out.append(call.label ~ ' (' ~ (made.status | default(-1) | string) ~ ' '
+                               ~ ((made.json | default({})).message | default('')) ~ ')') -%}
+      {%- endfor -%}
+      {{ out }}
+  when: garage_objects_failed | length > 0
