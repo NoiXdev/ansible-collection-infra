@@ -111,5 +111,158 @@ class CheckTest(unittest.TestCase):
 
 
 
+BID = {"photos": "b1" * 32, "logs": "b2" * 32, "manual": "b3" * 32}
+
+
+def bucket(name, keys=(), objects=0, max_size=None, max_objects=None):
+    """A GetBucketInfo answer."""
+    return {"id": BID[name], "globalAliases": [name], "objects": objects,
+            "quotas": {"maxSize": max_size, "maxObjects": max_objects},
+            "keys": [{"accessKeyId": k, "name": "x", "permissions": dict(p)} for k, p in keys]}
+
+
+def key_info(kid=KID, name="app", secret=SECRET, create=False, buckets=()):
+    """A GetKeyInfo answer with its secret."""
+    return {"accessKeyId": kid, "name": name, "secretAccessKey": secret,
+            "permissions": {"createBucket": create},
+            "buckets": [{"id": BID[b], "globalAliases": [b], "permissions": dict(p)} for b, p in buckets]}
+
+
+def perms(read=False, write=False, owner=False):
+    return {"read": read, "write": write, "owner": owner}
+
+
+def current(buckets=(), keys=()):
+    return {"buckets": list(buckets), "keys": {k["accessKeyId"]: k for k in keys}}
+
+
+def calls(changes):
+    return [(c["call"], c.get("query", {}), c.get("body", {})) for c in changes]
+
+
+class ChangesTest(unittest.TestCase):
+    def changes(self, cur, buckets, keys):
+        out = garage.garage_changes(cur, buckets, keys)
+        for change in out:
+            self.assertNotIn(SECRET, change["label"])
+            self.assertNotIn(SECRET2, change["label"])
+        return out
+
+    def test_fresh(self):
+        got = calls(self.changes(current(), [{"name": "photos", "quota_size": "1G"}],
+                                 [key(buckets=[{"bucket": "photos", "read": True, "write": True}])]))
+        self.assertEqual(got, [
+            ("CreateBucket", {}, {"globalAlias": "photos"}),
+            ("ImportKey", {}, {"accessKeyId": KID, "secretAccessKey": SECRET, "name": "app"}),
+        ])
+
+    def test_after_create(self):
+        """The second pass, once the bucket exists: quota and permissions."""
+        got = calls(self.changes(current([bucket("photos")], [key_info()]), [{"name": "photos", "quota_size": "1G"}],
+                                 [key(buckets=[{"bucket": "photos", "read": True, "write": True}])]))
+        self.assertEqual(got, [
+            ("UpdateBucket", {"id": BID["photos"]}, {"quotas": {"maxSize": 1000000000, "maxObjects": None}}),
+            ("AllowBucketKey", {}, {"bucketId": BID["photos"], "accessKeyId": KID, "permissions": perms(True, True)}),
+        ])
+
+    def test_equal(self):
+        cur = current([bucket("photos", [(KID, perms(True, True))], max_size=1000000000)],
+                      [key_info(buckets=[("photos", perms(True, True))])])
+        self.assertEqual(self.changes(cur, [{"name": "photos", "quota_size": "1G"}],
+                                      [key(buckets=[{"bucket": "photos", "read": True, "write": True}])]), [])
+
+    def test_quota_removed(self):
+        cur = current([bucket("photos", max_size=5, max_objects=7)])
+        self.assertEqual(calls(self.changes(cur, [{"name": "photos"}], [])),
+                         [("UpdateBucket", {"id": BID["photos"]}, {"quotas": {"maxSize": None, "maxObjects": None}})])
+
+    def test_owner_by_hand(self):
+        cur = current([bucket("photos", [(KID, perms(True, False, True))])],
+                      [key_info(buckets=[("photos", perms(True, False, True))])])
+        self.assertEqual(calls(self.changes(cur, [{"name": "photos"}], [key()])), [
+            ("DenyBucketKey", {}, {"bucketId": BID["photos"], "accessKeyId": KID, "permissions": perms(owner=True)})])
+
+    def test_managed_bucket_not_listed(self):
+        cur = current([bucket("photos"), bucket("logs", [(KID, perms(True, True))])],
+                      [key_info(buckets=[("photos", perms(True)), ("logs", perms(True, True))])])
+        self.assertEqual(calls(self.changes(cur, [{"name": "photos"}, {"name": "logs"}], [key()])), [
+            ("DenyBucketKey", {}, {"bucketId": BID["logs"], "accessKeyId": KID, "permissions": perms(True, True)})])
+
+    def test_unmanaged_bucket_left_alone(self):
+        cur = current([bucket("photos"), bucket("manual", [(KID, perms(True, True, True))])],
+                      [key_info(create=True, buckets=[("photos", perms(True)), ("manual", perms(True, True, True))])])
+        self.assertEqual(self.changes(cur, [{"name": "photos"}], [key(create_bucket=True)]), [])
+
+    def test_unmanaged_bucket_listed_only_allows(self):
+        cur = current([bucket("photos"), bucket("manual", [(KID, perms(write=True))])],
+                      [key_info(buckets=[("photos", perms(True)), ("manual", perms(write=True))])])
+        got = calls(self.changes(cur, [{"name": "photos"}], [key(buckets=[
+            {"bucket": "photos", "read": True}, {"bucket": "manual", "read": True}])]))
+        self.assertEqual(got, [
+            ("AllowBucketKey", {}, {"bucketId": BID["manual"], "accessKeyId": KID, "permissions": perms(read=True)})])
+
+    def test_rename_and_flag(self):
+        cur = current([bucket("photos")], [key_info(name="x", buckets=[("photos", perms(True))])])
+        self.assertEqual(calls(self.changes(cur, [{"name": "photos"}], [key()])),
+                         [("UpdateKey", {"id": KID}, {"name": "app"})])
+        cur = current([bucket("photos")], [key_info(buckets=[("photos", perms(True))])])
+        self.assertEqual(calls(self.changes(cur, [{"name": "photos"}], [key(create_bucket=True)])),
+                         [("UpdateKey", {"id": KID}, {"allow": {"createBucket": True}})])
+        cur = current([bucket("photos")], [key_info(name="x", create=True, buckets=[("photos", perms(True))])])
+        self.assertEqual(calls(self.changes(cur, [{"name": "photos"}], [key()])),
+                         [("UpdateKey", {"id": KID}, {"name": "app", "deny": {"createBucket": True}})])
+
+    def test_new_key_with_create_bucket(self):
+        got = calls(self.changes(current([bucket("photos")]), [{"name": "photos"}], [key(create_bucket=True)]))
+        self.assertEqual(got, [
+            ("ImportKey", {}, {"accessKeyId": KID, "secretAccessKey": SECRET, "name": "app"}),
+            ("UpdateKey", {"id": KID}, {"allow": {"createBucket": True}}),
+            ("AllowBucketKey", {}, {"bucketId": BID["photos"], "accessKeyId": KID, "permissions": perms(read=True)}),
+        ])
+
+    def test_secret_mismatch(self):
+        cur = current([bucket("photos")], [key_info(secret=SECRET2, buckets=[("photos", perms(True))])])
+        with self.assertRaises(garage.GarageError) as caught:
+            garage.garage_changes(cur, [{"name": "photos"}], [key()])
+        self.assertIn("'app'", str(caught.exception))
+        self.assertIn("new id", str(caught.exception))
+        self.assertNotIn(SECRET, str(caught.exception))
+        self.assertNotIn(SECRET2, str(caught.exception))
+
+    def test_absent_bucket(self):
+        cur = current([bucket("photos"), bucket("logs")])
+        self.assertEqual(calls(self.changes(cur, [{"name": "photos", "quota_objects": 9}, {"name": "logs", "state": "absent"}], [])), [
+            ("UpdateBucket", {"id": BID["photos"]}, {"quotas": {"maxSize": None, "maxObjects": 9}}),
+            ("DeleteBucket", {"id": BID["logs"]}, {})])
+        self.assertEqual(self.changes(current(), [{"name": "logs", "state": "absent"}], []), [])
+
+    def test_absent_bucket_with_objects(self):
+        cur = current([bucket("photos"), bucket("logs", objects=3)])
+        with self.assertRaises(garage.GarageError) as caught:
+            garage.garage_changes(cur, [{"name": "photos", "quota_objects": 9}, {"name": "logs", "state": "absent"}], [])
+        self.assertIn("'logs'", str(caught.exception))
+
+    def test_unknown_bucket(self):
+        with self.assertRaises(garage.GarageError) as caught:
+            garage.garage_changes(current([bucket("photos")]), [{"name": "photos"}],
+                                  [key(buckets=[{"bucket": "nowhere", "read": True}])])
+        self.assertIn("'app'", str(caught.exception))
+        self.assertIn("'nowhere'", str(caught.exception))
+
+    def test_absent_key(self):
+        cur = current([bucket("photos", [(KID2, perms(True))])], [key_info(kid=KID2, name="gone", secret=SECRET2)])
+        got = calls(self.changes(cur, [{"name": "photos"}], [{"name": "gone", "id": KID2, "state": "absent"}]))
+        self.assertEqual(got, [("DeleteKey", {"id": KID2}, {})])
+        self.assertEqual(self.changes(current(), [], [{"name": "gone", "id": KID2, "state": "absent"}]), [])
+
+    def test_order(self):
+        cur = current([bucket("logs"), bucket("manual")],
+                      [key_info(kid=KID2, name="gone", secret=SECRET2)])
+        got = [c[0] for c in calls(self.changes(
+            cur, [{"name": "photos"}, {"name": "logs", "state": "absent"}],
+            [key(), {"name": "gone", "id": KID2, "state": "absent"}]))]
+        self.assertEqual(got, ["CreateBucket", "ImportKey", "DeleteKey", "DeleteBucket"])
+
+
 if __name__ == "__main__":
     unittest.main()

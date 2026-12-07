@@ -165,8 +165,124 @@ def garage_check(buckets, keys):
     return errors
 
 
+def _quotas(entry):
+    size = garage_size(entry["quota_size"]) if "quota_size" in entry else None
+    return {"maxSize": size, "maxObjects": entry.get("quota_objects")}
+
+
+def _perm_text(flags):
+    return ", ".join(p for p in PERMS if flags[p])
+
+
+def _key_changes(entry, info, managed, bucket_ids):
+    """The calls for one present key; info is its GetKeyInfo, or None."""
+    kid, name = entry["id"], entry["name"]
+    out = []
+    if info is None:
+        out.append({"call": "ImportKey", "body": {"accessKeyId": kid, "secretAccessKey": entry["secret"], "name": name},
+                    "label": "import key %s (%s)" % (name, kid)})
+    elif info.get("secretAccessKey") != entry["secret"]:
+        raise GarageError("garage_keys entry %r: key %s exists with another secret. A key's secret cannot change: give the"
+                          " entry a new id (and remove the old key with state absent). The secrets are not shown."
+                          % (name, kid))
+    update = {}
+    if info is not None and info.get("name") != name:
+        update["name"] = name
+    has_create = bool(info and info.get("permissions", {}).get("createBucket"))
+    if entry.get("create_bucket", False) != has_create:
+        update["allow" if entry.get("create_bucket", False) else "deny"] = {"createBucket": True}
+    if update:
+        out.append({"call": "UpdateKey", "query": {"id": kid}, "body": update, "label": "update key %s: %s"
+                    % (name, ", ".join(sorted(update)))})
+    have = {}
+    for grant in (info or {}).get("buckets", []):
+        have[grant["id"]] = {p: bool(grant.get("permissions", {}).get(p)) for p in PERMS}
+    want = {g["bucket"]: {p: bool(g.get(p, False)) for p in PERMS} for g in entry.get("buckets", [])}
+    for bucket_name, bid in bucket_ids:
+        current_flags = have.get(bid, {p: False for p in PERMS})
+        if bucket_name in want:
+            desired = want[bucket_name]
+            if bucket_name not in managed:
+                # An unmanaged bucket: only what the entry lists is added.
+                desired = {p: desired[p] or current_flags[p] for p in PERMS}
+        elif bucket_name in managed:
+            desired = {p: False for p in PERMS}
+        else:
+            continue
+        allow = {p: desired[p] and not current_flags[p] for p in PERMS}
+        deny = {p: current_flags[p] and not desired[p] for p in PERMS}
+        for call, flags in (("AllowBucketKey", allow), ("DenyBucketKey", deny)):
+            if any(flags.values()):
+                out.append({"call": call, "body": {"bucketId": bid, "accessKeyId": kid, "permissions": flags},
+                            "label": "%s %s for key %s on bucket %s" % ("allow" if call == "AllowBucketKey" else "deny",
+                                                                        _perm_text(flags), name, bucket_name)})
+    return out
+
+
+def garage_changes(current, buckets, keys):
+    """The admin API calls that make the server match the variables.
+
+    current is {"buckets": [GetBucketInfo of every bucket], "keys": {id:
+    GetKeyInfo with its secret}} (only the keys of garage_keys need to be
+    there). A bucket the variables create has no id yet: the calls that need
+    it come on the next call of this filter, once it exists. Raises
+    GarageError, before any call is made, for a key whose secret differs, an
+    absent bucket that holds objects, and a key that lists a bucket that is
+    neither in garage_buckets nor on the server.
+    """
+    by_alias = {}
+    for info in current.get("buckets", []):
+        for alias in info.get("globalAliases", []):
+            by_alias[alias] = info
+    present = [b for b in buckets if _state(b) == "present"]
+    absent = [b for b in buckets if _state(b) == "absent"]
+    managed = {b["name"] for b in present}
+    for entry in keys:
+        if _state(entry) != "present":
+            continue
+        for grant in entry.get("buckets", []):
+            if grant["bucket"] not in managed and grant["bucket"] not in by_alias:
+                raise GarageError("garage_keys entry %r lists bucket %r, which is neither in garage_buckets nor on the"
+                                  " server" % (entry["name"], grant["bucket"]))
+    for entry in absent:
+        info = by_alias.get(entry["name"])
+        if info is not None and info.get("objects", 0) > 0:
+            raise GarageError("garage_buckets entry %r is absent, but the bucket still holds %s objects: Garage deletes"
+                              " only an empty bucket. Empty it first, or set it present again"
+                              % (entry["name"], info["objects"]))
+    creates, quotas, key_calls, deletes = [], [], [], []
+    for entry in present:
+        info = by_alias.get(entry["name"])
+        if info is None:
+            creates.append({"call": "CreateBucket", "body": {"globalAlias": entry["name"]},
+                            "label": "create bucket %s" % entry["name"]})
+            continue
+        want = _quotas(entry)
+        have = info.get("quotas") or {}
+        if want != {"maxSize": have.get("maxSize"), "maxObjects": have.get("maxObjects")}:
+            quotas.append({"call": "UpdateBucket", "query": {"id": info["id"]}, "body": {"quotas": want},
+                           "label": "set the quotas of bucket %s" % entry["name"]})
+    # Every existing bucket but those deleted below, in a fixed order.
+    absent_names = {b["name"] for b in absent}
+    bucket_ids = sorted((alias, info["id"]) for alias, info in by_alias.items() if alias not in absent_names)
+    for entry in keys:
+        info = current.get("keys", {}).get(entry["id"])
+        if _state(entry) == "absent":
+            if info is not None:
+                deletes.append({"call": "DeleteKey", "query": {"id": entry["id"]},
+                                "label": "delete key %s (%s)" % (entry["name"], entry["id"])})
+            continue
+        key_calls.extend(_key_changes(entry, info, managed, bucket_ids))
+    for entry in absent:
+        info = by_alias.get(entry["name"])
+        if info is not None:
+            deletes.append({"call": "DeleteBucket", "query": {"id": info["id"]},
+                            "label": "delete bucket %s" % entry["name"]})
+    return creates + quotas + key_calls + deletes
+
+
 class FilterModule:
     """Ansible filter plugin entry point."""
 
     def filters(self):
-        return {"garage_size": garage_size, "garage_check": garage_check}
+        return {"garage_size": garage_size, "garage_check": garage_check, "garage_changes": garage_changes}
