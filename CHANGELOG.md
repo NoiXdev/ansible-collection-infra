@@ -37,6 +37,18 @@
   was installed. Before `composer update` the role forgets such packages inside `vendor/`, so that
   the update installs them again; plugins and their configuration stay. A host whose update failed
   this way keeps `/var/lib/noix-mailcow/update-failed` until it is removed by hand.
+- `portainer`: several servers on one host, and a server without the host's Docker.
+  `portainer_traefik_name` (default `portainer_project`, server only, with `portainer_host`)
+  names the Traefik router and service and, with `-login`, `-login-client`, `-login-all` and
+  `-login-total`, the login router and its middlewares, so two servers behind one Traefik no
+  longer take each other's routes. `portainer_docker_socket` (default `true`, server only):
+  with `false` the server mounts no Docker socket, so it has no local environment and manages only the
+  agents added to it; an agent with `false` is refused. With the defaults the compose file of
+  an existing server stays byte-identical, and the upgrade recreates nothing. Install a second
+  server with a second `include_role` task with its own `portainer_dir`, `portainer_project`,
+  `portainer_host`, admin password and agent secret. Switching an existing server to `false`
+  leaves its local environment in Portainer, unreachable: remove it under Environments.
+
 ## 0.10.0 — 2026-12-02
 
 - `traefik`: `traefik_network_ipv6_subnet` (default empty) gives the shared network an IPv6
