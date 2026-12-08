@@ -48,6 +48,11 @@
   server with a second `include_role` task with its own `portainer_dir`, `portainer_project`,
   `portainer_host`, admin password and agent secret. Switching an existing server to `false`
   leaves its local environment in Portainer, unreachable: remove it under Environments.
+  A server with a `portainer_project` other than `portainer` gets new Traefik names on the
+  upgrade and is recreated once; references to its old names (`portainer@docker`,
+  `portainer-login-client@docker` in your own files) stop working. Set
+  `portainer_traefik_name: portainer` to keep them. Changing `portainer_traefik_name` later
+  does the same.
 
 ## 0.10.0 — 2026-12-02
 
