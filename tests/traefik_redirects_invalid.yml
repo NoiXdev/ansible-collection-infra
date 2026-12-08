@@ -9,7 +9,9 @@
     # Cases shared with the redirect command's library; foreign is run.sh's
     # own redirects.yml (valid settings).
     test_all: "{{ lookup('file', 'traefik_redirects/cases.json') | from_json }}"
-    test_cases: "{{ test_all.invalid | combine(test_all.dynamic_files_invalid, {'foreign': {}}) }}"
+    test_cases: "{{ test_all.invalid | combine(test_all.dynamic_files_invalid, test_group_invalid, {'foreign': {}}) }}"
+    test_group_invalid:
+      group_bad: { traefik_redirects_group: Redirect Users }
   tasks:
     - name: Run the role with the case's settings
       ansible.builtin.include_role:
@@ -18,3 +20,4 @@
         traefik_dir: "{{ test_dir | default('/opt/traefik-redirects-invalid') }}"
         traefik_redirects: "{{ test_cases[test_case].traefik_redirects | default([test_valid]) }}"
         traefik_dynamic_files: "{{ test_cases[test_case].traefik_dynamic_files | default({}) }}"
+        traefik_redirects_group: "{{ test_cases[test_case].traefik_redirects_group | default('') }}"

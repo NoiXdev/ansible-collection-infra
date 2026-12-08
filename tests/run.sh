@@ -27,7 +27,9 @@ noix_cache_run=() && noix_cache_array noix_cache_run noix_cache_run_args
 noix_cache_dind=() && noix_cache_array noix_cache_dind noix_cache_dind_args
 docker run -d --privileged --name "$host" ${noix_cache_run[@]+"${noix_cache_run[@]}"} docker:29-dind ${noix_cache_dind[@]+"${noix_cache_dind[@]}"} >/dev/null
 until docker exec "$host" docker info >/dev/null 2>&1; do sleep 1; done
-docker exec "$host" apk add --no-cache python3 bind-tools curl >/dev/null
+docker exec "$host" apk add --no-cache python3 bind-tools curl sudo py3-yaml >/dev/null
+# Users for the traefik-redirects command: redir joins its group after the converge.
+docker exec "$host" sh -c 'adduser -D redir && adduser -D other' >/dev/null
 # A second local address: queries to it come from outside dns_allow.
 docker exec "$host" ip addr add 192.0.2.53/32 dev lo
 # An /etc/hosts entry on the host must never be served by the dns role.
@@ -116,6 +118,91 @@ play "$here/verify.yml" >"$out/redirects-on-verify.log" \
   || { echo "traefik changed the hand-written custom-test.yml" >&2; exit 1; }
 docker exec "$host" rm -f /opt/traefik/dynamic/custom-test.yml
 
+echo "== redirects for a group of users without root"
+docker exec "$host" adduser redir traefik-redirects >/dev/null
+member() { local who="$1"; shift; docker exec -i -u "$who" "$host" "$@"; }
+expect_redirect() {
+  local _
+  for _ in $(seq 30); do
+    [ "$(docker exec "$host" curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -H "Host: $1" http://127.0.0.1/)" = "301 $2" ] && return 0
+    sleep 1
+  done
+  echo "$1 does not answer with a redirect to $2" >&2; return 1
+}
+sums() { docker exec "$host" sh -c 'sha256sum /etc/traefik-redirects/redirects.yml /opt/traefik/dynamic/group-redirects.yml 2>/dev/null'; }
+put() { docker exec -i "$host" sh -c "cat > $1 && chmod 644 $1"; }
+put /tmp/member.yml <<'YAML'
+- name: member
+  from: member.test
+  to: https://new.test/member
+YAML
+put /tmp/member2.yml <<'YAML'
+- name: member
+  from: member.test
+  to: https://new.test/member
+- name: member-two
+  from: member2.test
+  to: https://new.test/two
+YAML
+put /tmp/bad.yml <<'YAML'
+- name: Bad
+  from: bad.test
+  to: ftp://bad.test
+YAML
+printf '[]\n' | put /tmp/empty.yml
+member redir traefik-redirects apply /tmp/member.yml || { echo "a member could not apply a valid list" >&2; exit 1; }
+expect_redirect member.test https://new.test/member
+before="$(sums)"
+if member redir traefik-redirects apply /tmp/bad.yml 2>"$out/redirects-member-bad.log"; then
+  echo "a member applied an invalid list" >&2; exit 1
+fi
+grep -q "to must be an http(s) URL" "$out/redirects-member-bad.log" || { cat "$out/redirects-member-bad.log" >&2; exit 1; }
+[ "$(sums)" = "$before" ] || { echo "an invalid list changed something" >&2; exit 1; }
+rc=0; printf '# base: %064d\n[]\n' 0 | member redir sudo -n /usr/local/sbin/traefik-redirects-apply 2>/dev/null || rc=$?
+[ "$rc" = 2 ] || { echo "a stale base was not refused (rc $rc)" >&2; exit 1; }
+[ "$(sums)" = "$before" ] || { echo "a stale base changed something" >&2; exit 1; }
+if member redir sudo -n /usr/local/sbin/traefik-redirects-apply --regenerate </dev/null >/dev/null 2>&1; then
+  echo "sudo let a member pass arguments to the apply command" >&2; exit 1
+fi
+member redir sudo -n -l >"$out/redirects-sudo-l.log" 2>&1 || { cat "$out/redirects-sudo-l.log" >&2; exit 1; }
+if [ "$(grep -c NOPASSWD "$out/redirects-sudo-l.log")" != 1 ] \
+  || ! grep -qF '(root) NOPASSWD: /usr/local/sbin/traefik-redirects-apply ""' "$out/redirects-sudo-l.log"; then
+  cat "$out/redirects-sudo-l.log" >&2; echo "the member may run more than the apply command" >&2; exit 1
+fi
+rc=0; member other traefik-redirects show >/dev/null 2>&1 || rc=$?
+[ "$rc" = 4 ] || { echo "a user outside the group was not turned away (rc $rc)" >&2; exit 1; }
+if printf '# base: %064d\n[]\n' 0 | member other sudo -n /usr/local/sbin/traefik-redirects-apply >/dev/null 2>&1; then
+  echo "a user outside the group ran the apply command" >&2; exit 1
+fi
+member redir env EDITOR="cp /tmp/member2.yml" traefik-redirects edit </dev/null || { echo "edit did not apply" >&2; exit 1; }
+expect_redirect member2.test https://new.test/two
+member redir env EDITOR=true traefik-redirects edit </dev/null | grep -qx "No changes." \
+  || { echo "an unchanged edit was not reported as such" >&2; exit 1; }
+before="$(sums)"
+play "$here/converge.yml" >"$out/redirects-group-converge.log" 2>&1 || { cat "$out/redirects-group-converge.log" >&2; exit 1; }
+grep -Eq 'changed=0 +unreachable=0 +failed=0' "$out/redirects-group-converge.log" \
+  || { echo "a converge changed something after a member's apply" >&2; exit 1; }
+[ "$(sums)" = "$before" ] || { echo "a converge changed the members' redirects" >&2; exit 1; }
+# A stored list that today's checks refuse (written before the priority cap):
+# the converge warns and keeps the live file.
+docker exec "$host" sh -c 'cat /tmp/member2.yml > /etc/traefik-redirects/redirects.yml && printf "  priority: 2000000\n" >> /etc/traefik-redirects/redirects.yml'
+live="$(docker exec "$host" sha256sum /opt/traefik/dynamic/group-redirects.yml)"
+play "$here/converge.yml" >"$out/redirects-group-invalid.log" 2>&1 || { cat "$out/redirects-group-invalid.log" >&2; echo "an invalid members' list failed the converge" >&2; exit 1; }
+grep -Eq 'WARNING.*member-two' "$out/redirects-group-invalid.log" || { cat "$out/redirects-group-invalid.log" >&2; echo "no warning for the invalid members' list" >&2; exit 1; }
+[ "$(docker exec "$host" sha256sum /opt/traefik/dynamic/group-redirects.yml)" = "$live" ] || { echo "the converge replaced the live file of an invalid list" >&2; exit 1; }
+member redir traefik-redirects apply /tmp/empty.yml || { echo "a member could not apply an empty list" >&2; exit 1; }
+docker exec "$host" test ! -e /opt/traefik/dynamic/group-redirects.yml || { echo "an empty list left group-redirects.yml" >&2; exit 1; }
+member redir traefik-redirects apply /tmp/member.yml || exit 1
+play "$here/converge.yml" -e '{"traefik_redirects_group": ""}' >"$out/redirects-group-off.log" 2>&1 \
+  || { cat "$out/redirects-group-off.log" >&2; exit 1; }
+for f in /etc/sudoers.d/traefik-redirects /usr/local/sbin/traefik-redirects-apply /usr/local/bin/traefik-redirects /usr/local/lib/traefik-redirects; do
+  docker exec "$host" test ! -e "$f" || { echo "turning the group off left $f" >&2; exit 1; }
+done
+docker exec "$host" test -s /opt/traefik/dynamic/group-redirects.yml || { echo "turning the group off removed the members' redirects" >&2; exit 1; }
+expect_redirect member.test https://new.test/member
+play "$here/converge.yml" >"$out/redirects-group-on.log" 2>&1 || { cat "$out/redirects-group-on.log" >&2; exit 1; }
+member redir traefik-redirects apply /tmp/empty.yml || exit 1
+
 echo "== portainer second server on the same host"
 play "$here/portainer_second.yml" >"$out/portainer-second.log" 2>&1 \
   || { cat "$out/portainer-second.log" >&2; echo "a second Portainer server next to the first failed" >&2; exit 1; }
@@ -168,7 +255,8 @@ echo "== invalid redirect settings must fail"
 redirect_cases="$(python3 -c 'import json, sys
 c = json.load(open(sys.argv[1]))
 for k, v in c["invalid"].items(): print(k, v["fragment"], sep="\t")
-for k in c["dynamic_files_invalid"]: print(k, "traefik_dynamic_files cannot", sep="\t")' "$here/traefik_redirects/cases.json")"
+for k in c["dynamic_files_invalid"]: print(k, "traefik_dynamic_files cannot", sep="\t")
+print("group_bad", "traefik_redirects_group must be a group name", sep="\t")' "$here/traefik_redirects/cases.json")"
 while IFS="$(printf '\t')" read -r case msg; do
   if play "$here/traefik_redirects_invalid.yml" -e "test_case=$case" </dev/null >"$out/traefik-redirects-$case.log" 2>&1; then
     echo "traefik accepted the redirect settings of case $case" >&2; exit 1

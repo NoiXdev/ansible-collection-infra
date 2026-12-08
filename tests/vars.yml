@@ -59,6 +59,8 @@ traefik_redirects:
     from: dashy.test
     path_prefix: /old
     to: https://new.test/dashy
+# The traefik-redirects command for the group; run.sh adds the users.
+traefik_redirects_group: traefik-redirects
 traefik_dynamic_files:
   test.yml:
     http:
