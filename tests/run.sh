@@ -154,7 +154,7 @@ printf '[]\n' | put /tmp/empty.yml
 member redir env EDITOR="grep -q Example:" traefik-redirects edit </dev/null | grep -qx "No changes." \
   || { echo "the first edit did not start from the example" >&2; exit 1; }
 member redir traefik-redirects apply /tmp/member.yml || { echo "a member could not apply a valid list" >&2; exit 1; }
-expect_redirect member.test https://new.test/member
+expect_redirect member.test https://new.test/member/
 before="$(sums)"
 if member redir traefik-redirects apply /tmp/bad.yml 2>"$out/redirects-member-bad.log"; then
   echo "a member applied an invalid list" >&2; exit 1
@@ -188,7 +188,7 @@ if printf '# base: %064d\n[]\n' 0 | member other sudo -n /usr/local/sbin/traefik
   echo "a user outside the group ran the apply command" >&2; exit 1
 fi
 member redir env EDITOR="cp /tmp/member2.yml" traefik-redirects edit </dev/null || { echo "edit did not apply" >&2; exit 1; }
-expect_redirect member2.test https://new.test/two
+expect_redirect member2.test https://new.test/two/
 member redir env EDITOR=true traefik-redirects edit </dev/null | grep -qx "No changes." \
   || { echo "an unchanged edit was not reported as such" >&2; exit 1; }
 before="$(sums)"
@@ -212,7 +212,7 @@ for f in /etc/sudoers.d/traefik-redirects /usr/local/sbin/traefik-redirects-appl
   docker exec "$host" test ! -e "$f" || { echo "turning the group off left $f" >&2; exit 1; }
 done
 docker exec "$host" test -s /opt/traefik/dynamic/group-redirects.yml || { echo "turning the group off removed the members' redirects" >&2; exit 1; }
-expect_redirect member.test https://new.test/member
+expect_redirect member.test https://new.test/member/
 play "$here/converge.yml" >"$out/redirects-group-on.log" 2>&1 || { cat "$out/redirects-group-on.log" >&2; exit 1; }
 member redir traefik-redirects apply /tmp/empty.yml || exit 1
 
