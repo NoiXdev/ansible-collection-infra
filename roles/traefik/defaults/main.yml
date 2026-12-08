@@ -102,5 +102,22 @@ traefik_error_pages_compress_types: [text/html, text/plain, application/json]
 #     page: "404"             # a status code or "internal"
 traefik_error_pages_routes: []
 
-# Extra files for the file provider: {file name: YAML content}.
+# Redirects, written to <traefik_dir>/dynamic/redirects.yml (an empty list
+# removes the file). Hand-written files go next to it as custom-*.yml.
+#   - name: www-to-apex             # [a-z0-9-]+, unique
+#     from: www.example.test        # one host or a list of hosts
+#     to: https://example.test      # http(s) URL
+#   - name: old-shop
+#     from: old.example.test
+#     path_prefix: /shop            # or path: /exact; at most one of the two
+#     to: https://www.example.test/store
+#     permanent: false              # default true (301), false is 302
+#     keep_path: false              # default true: append the rest and the query
+#     entrypoints: [websecure]      # default: Traefik's default entrypoints
+#     priority: 20000               # default 10000
+traefik_redirects: []
+
+# Extra files for the file provider: {file name: YAML content}. Not
+# redirects.yml, error-pages.yml or custom-* (those belong to the role or to
+# hand-written files).
 traefik_dynamic_files: {}

@@ -117,6 +117,41 @@ grep -q "Error pages entrypoints must exist" "$out/error-pages-invalid.log" \
 docker exec "$host" test ! -e /opt/traefik-invalid \
   || { echo "traefik touched the host before checking its settings" >&2; exit 1; }
 
+echo "== invalid redirect settings must fail"
+for case in bad_name dup_name host_tick host_space to_ftp to_dollar both_paths path_noslash \
+  bad_entrypoint bool_y prio_zero dyn_custom dyn_redirects; do
+  case "$case" in
+    bad_name|dup_name) msg="need unique names" ;;
+    host_*) msg="from must be host names" ;;
+    to_*) msg="to must be an http(s) URL" ;;
+    both_paths|path_noslash) msg="path or path_prefix" ;;
+    bad_entrypoint) msg="entrypoints must be" ;;
+    bool_y) msg="permanent and keep_path must be true or false" ;;
+    prio_zero) msg="priority must be" ;;
+    dyn_*) msg="traefik_dynamic_files cannot" ;;
+  esac
+  if play "$here/traefik_redirects_invalid.yml" -e "test_case=$case" >"$out/traefik-redirects-$case.log" 2>&1; then
+    echo "traefik accepted the redirect settings of case $case" >&2; exit 1
+  fi
+  grep -qF "$msg" "$out/traefik-redirects-$case.log" \
+    || { cat "$out/traefik-redirects-$case.log" >&2; echo "case $case was not refused with: $msg" >&2; exit 1; }
+  docker exec "$host" test ! -e /opt/traefik-redirects-invalid \
+    || { echo "traefik changed the host before checking the redirect settings (case $case)" >&2; exit 1; }
+done
+
+echo "== someone's own redirects.yml is refused and left alone"
+docker exec "$host" sh -c 'mkdir -p /opt/traefik-redirects-foreign/dynamic && echo "http: {}" > /opt/traefik-redirects-foreign/dynamic/redirects.yml'
+foreign_sum="$(docker exec "$host" sha256sum /opt/traefik-redirects-foreign/dynamic/redirects.yml)"
+if play "$here/traefik_redirects_invalid.yml" -e test_case=foreign -e test_dir=/opt/traefik-redirects-foreign \
+  >"$out/traefik-redirects-foreign.log" 2>&1; then
+  echo "traefik ran over someone's own redirects.yml" >&2; exit 1
+fi
+grep -qF "rename it to custom-" "$out/traefik-redirects-foreign.log" \
+  || { cat "$out/traefik-redirects-foreign.log" >&2; echo "the foreign redirects.yml was not refused" >&2; exit 1; }
+[ "$(docker exec "$host" sha256sum /opt/traefik-redirects-foreign/dynamic/redirects.yml)" = "$foreign_sum" ] \
+  || { echo "traefik changed someone's own redirects.yml" >&2; exit 1; }
+docker exec "$host" rm -rf /opt/traefik-redirects-foreign
+
 echo "== traefik certificate resolvers: HTTP-01 next to DNS-01"
 play "$here/traefik_acme.yml" >"$out/traefik-acme.log" 2>&1 \
   || { cat "$out/traefik-acme.log" >&2; echo "the certificate resolvers of the traefik role are wrong" >&2; exit 1; }

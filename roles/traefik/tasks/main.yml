@@ -67,6 +67,117 @@
     quiet: true
   when: traefik_error_pages_enabled
 
+- name: Check the files for the file provider
+  ansible.builtin.assert:
+    that:
+      - traefik_dynamic_files | list | map('string') | select('match', '^(redirects\.yml\Z|custom-)') | list | length == 0
+    fail_msg: >-
+      traefik_dynamic_files cannot contain redirects.yml (traefik_redirects) or
+      custom-* files (hand-written files on the host):
+      {{ traefik_dynamic_files | list | map('string') | select('match', '^(redirects\.yml\Z|custom-)') | join(', ') }}.
+    quiet: true
+
+- name: Check the redirects
+  when: traefik_redirects | length > 0
+  vars:
+    traefik_redirect_host_re: '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\Z'
+    traefik_redirect_url_re: '^https?://[^\s`''"$]+\Z'
+    traefik_redirect_path_re: '^/[^\s`''"$]*\Z'
+    traefik_redirect_bools: ['true', 'false', 'yes', 'no', 'on', 'off', '1', '0']
+    traefik_redirect_names: "{{ traefik_redirects | map(attribute='name') | map('string') | list }}"
+  block:
+    - name: Check the redirect names
+      ansible.builtin.assert:
+        that:
+          - traefik_redirect_names | reject('match', '^[a-z0-9-]+\Z') | list | length == 0
+          - traefik_redirect_names | unique | length == traefik_redirect_names | length
+        fail_msg: >-
+          traefik_redirects need unique names ([a-z0-9-]+); got
+          {{ traefik_redirect_names | join(', ') }}.
+        quiet: true
+
+    - name: Check the redirect hosts
+      ansible.builtin.assert:
+        that:
+          - traefik_redirect_from is sequence and traefik_redirect_from is not mapping
+          - traefik_redirect_from | length > 0
+          - traefik_redirect_from | reject('string') | list | length == 0
+          - traefik_redirect_from | reject('match', traefik_redirect_host_re) | list | length == 0
+        fail_msg: >-
+          traefik_redirects {{ item.name }}: from must be host names (one or a
+          list; letters, digits, dots and dashes).
+        quiet: true
+      vars:
+        traefik_redirect_from: "{{ [item.from] if item.from is string else item.from }}"
+      loop: "{{ traefik_redirects }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Check the redirect targets
+      ansible.builtin.assert:
+        that:
+          - item.to is string
+          - item.to is match(traefik_redirect_url_re)
+        fail_msg: >-
+          traefik_redirects {{ item.name }}: to must be an http(s) URL without
+          spaces, quotes, backticks or $.
+        quiet: true
+      loop: "{{ traefik_redirects }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Check the redirect paths
+      ansible.builtin.assert:
+        that:
+          - item.path is undefined or item.path_prefix is undefined
+          - item.path is undefined or (item.path is string and item.path is match(traefik_redirect_path_re))
+          - item.path_prefix is undefined
+            or (item.path_prefix is string and item.path_prefix is match(traefik_redirect_path_re))
+        fail_msg: >-
+          traefik_redirects {{ item.name }}: set path or path_prefix, not both;
+          each starts with / and has no spaces, quotes, backticks or $.
+        quiet: true
+      loop: "{{ traefik_redirects }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Check the redirect switches
+      ansible.builtin.assert:
+        that:
+          - item.permanent | default(true) | string | lower in traefik_redirect_bools
+          - item.keep_path | default(true) | string | lower in traefik_redirect_bools
+        fail_msg: >-
+          traefik_redirects {{ item.name }}: permanent and keep_path must be true or false.
+        quiet: true
+      loop: "{{ traefik_redirects }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Check the redirect priorities
+      ansible.builtin.assert:
+        that:
+          - item.priority | default(10000) | string is match('^[1-9][0-9]*\Z')
+        fail_msg: >-
+          traefik_redirects {{ item.name }}: priority must be a positive whole number.
+        quiet: true
+      loop: "{{ traefik_redirects }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Check the redirect entrypoints
+      ansible.builtin.assert:
+        that:
+          - item.entrypoints is undefined
+            or (item.entrypoints is sequence and item.entrypoints is not string and item.entrypoints is not mapping
+                and item.entrypoints | difference(traefik_entrypoints | map(attribute='name')) | length == 0)
+        fail_msg: >-
+          traefik_redirects {{ item.name }}: entrypoints must be names from
+          traefik_entrypoints ({{ traefik_entrypoints | map(attribute='name') | join(', ') }}).
+        quiet: true
+      loop: "{{ traefik_redirects }}"
+      loop_control:
+        label: "{{ item.name }}"
+
 # IPv6 on the shared network: Docker then forwards IPv6 clients with
 # ip6tables (DNAT) instead of its userland proxy, so Traefik sees their real
 # addresses, not the network's gateway. Python's ipaddress validates the
@@ -169,6 +280,31 @@
     traefik_network_ipv6_wanted: >-
       {{ [traefik_ipv6_subnet] if traefik_ipv6_subnet | length > 0 else [] }}
   when: traefik_network_inspect.rc == 0
+
+# redirects.yml belongs to traefik_redirects; someone's own file of that
+# name would be overwritten or removed, so stop before any change.
+- name: Look for a redirects.yml
+  ansible.builtin.stat:
+    path: "{{ traefik_dir }}/dynamic/redirects.yml"
+    get_checksum: false
+  register: traefik_redirects_stat
+
+- name: Read the redirects.yml on the host
+  ansible.builtin.slurp:
+    src: "{{ traefik_dir }}/dynamic/redirects.yml"
+  register: traefik_redirects_current
+  when: traefik_redirects_stat.stat.exists
+
+- name: Check that redirects.yml is the role's own
+  ansible.builtin.assert:
+    that:
+      - (traefik_redirects_current.content | b64decode).split('\n') | first == traefik_redirects_marker
+    fail_msg: >-
+      {{ traefik_dir }}/dynamic/redirects.yml was not written by this role, which
+      manages that name for traefik_redirects; rename it to custom-redirects.yml
+      (hand-written files go in custom-*.yml), then run again.
+    quiet: true
+  when: traefik_redirects_stat.stat.exists
 
 - name: Create the Traefik directories
   ansible.builtin.file:

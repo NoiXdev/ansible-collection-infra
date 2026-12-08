@@ -171,6 +171,52 @@ argument_specs:
           - Keys are name ([a-z0-9-]+, unique), entrypoints (required), rule (default
             HostRegexp(`.+`)), priority (default 1; higher wins) and page (a status code or
             internal, default 404). The page is requested as /<page>.html.
+      traefik_redirects:
+        type: list
+        elements: dict
+        description:
+          - Redirects, written to <traefik_dir>/dynamic/redirects.yml as a router and a
+            redirectRegex middleware named redirect-<name> each. An empty list removes the
+            file, but only the role's own. Hand-written files go next to it as custom-*.yml.
+        options:
+          name:
+            type: str
+            required: true
+            description: "[a-z0-9-]+, unique."
+          from:
+            type: raw
+            required: true
+            description: One host name or a list of host names.
+          to:
+            type: str
+            required: true
+            description: The http(s) URL to send to.
+          path:
+            type: str
+            description: Only this exact path (starts with /). Not together with path_prefix.
+          path_prefix:
+            type: str
+            description: Only paths below this prefix (starts with /). Not together with path.
+          permanent:
+            type: bool
+            default: true
+            description: 301 (308 for other methods) if true, 302 (307) if false.
+          keep_path:
+            type: bool
+            default: true
+            description:
+              - Append what follows the matched part and the query. With path, only the
+                query. False sends every match to `to` as it is.
+          entrypoints:
+            type: list
+            elements: str
+            description: Entrypoints of traefik_entrypoints; default Traefik's default entrypoints.
+          priority:
+            type: int
+            default: 10000
+            description: Router priority, above the apps' routers by default.
       traefik_dynamic_files:
         type: dict
-        description: File-provider files, name to YAML content.
+        description:
+          - File-provider files, name to YAML content. Not redirects.yml, error-pages.yml or
+            custom-* names.

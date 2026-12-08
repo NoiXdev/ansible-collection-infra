@@ -1,0 +1,3 @@
+---
+# First line of the role's redirects.yml; only a file with it is the role's.
+traefik_redirects_marker: "# Managed by Ansible (traefik_redirects); hand-written redirects go in custom-*.yml"
