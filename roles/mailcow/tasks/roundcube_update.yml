@@ -230,6 +230,35 @@
           async: 3600
           poll: 10
 
+        # Composer updates a package the way it was installed. The -complete
+        # tarball ships some packages installed from source without their .git
+        # (kolab/net_ldap3 1.1.5), and composer update then stops with "The
+        # .git directory is missing". The script forgets such packages inside
+        # vendor/, so that the update installs them again; plugins stay.
+        - name: Copy the script that forgets source packages without .git
+          ansible.builtin.copy:
+            src: roundcube_composer_reset.php
+            dest: "{{ mailcow_rc_work.path }}/roundcube_composer_reset.php"
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: Forget source packages without .git in php-fpm-mailcow
+          ansible.builtin.command:
+            argv:
+              - docker
+              - compose
+              - exec
+              - -T
+              - -w
+              - /web/rc
+              - php-fpm-mailcow
+              - php
+              - /web/{{ mailcow_rc_work.path | basename }}/roundcube_composer_reset.php
+            chdir: "{{ mailcow_dir }}"
+          register: mailcow_rc_reset
+          changed_when: mailcow_rc_reset.stdout | length > 0
+
         - name: Run composer update --no-dev -o in php-fpm-mailcow
           ansible.builtin.command:
             argv:
