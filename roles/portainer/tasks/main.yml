@@ -90,6 +90,37 @@
     - portainer_host | length > 0
     - portainer_login_limit | bool
 
+# The name goes into router, service and middleware names and into labels.
+- name: Check the Traefik name
+  ansible.builtin.assert:
+    that:
+      - portainer_traefik_name is string
+      - portainer_traefik_name is match('^[A-Za-z0-9][A-Za-z0-9_-]*\Z')
+    fail_msg: >-
+      portainer_traefik_name must be a Traefik name: letters, digits, dashes
+      and underscores.
+    quiet: true
+  when:
+    - portainer_mode == 'server'
+    - portainer_host | length > 0
+
+- name: Check the Docker socket switch
+  ansible.builtin.assert:
+    that:
+      - portainer_docker_socket | string | lower in ['true', 'false', 'yes', 'no', 'on', 'off', '1', '0']
+    fail_msg: portainer_docker_socket must be true or false.
+    quiet: true
+
+- name: Check that an agent keeps the Docker socket
+  ansible.builtin.assert:
+    that:
+      - portainer_docker_socket | bool
+    fail_msg: >-
+      portainer_docker_socket false is for a server; an agent needs the Docker
+      socket.
+    quiet: true
+  when: portainer_mode == 'agent'
+
 - name: Create the Portainer directory
   ansible.builtin.file:
     path: "{{ portainer_dir }}"
