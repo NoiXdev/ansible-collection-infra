@@ -1,0 +1,114 @@
+---
+# The traefik-redirects command: members of traefik_redirects_group edit
+# /etc/traefik-redirects/redirects.yml and put it live without root.
+
+- name: Set up the traefik-redirects command
+  when: traefik_redirects_group | length > 0
+  block:
+    - name: Install sudo and PyYAML for the traefik-redirects command
+      ansible.builtin.apt:
+        name: [sudo, python3-yaml]
+        state: present
+      # The role's targets are Debian and Ubuntu; the test host (Alpine) brings its own.
+      when: ansible_facts.os_family | default('Debian') == 'Debian'
+
+    - name: Create the redirect group
+      ansible.builtin.group:
+        name: "{{ traefik_redirects_group }}"
+        system: true
+
+    - name: Create the directory of the traefik-redirects library
+      ansible.builtin.file:
+        path: /usr/local/lib/traefik-redirects
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the traefik-redirects library
+      ansible.builtin.copy:
+        src: traefik-redirects/redirects_lib.py
+        dest: /usr/local/lib/traefik-redirects/redirects_lib.py
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Write the traefik-redirects settings
+      ansible.builtin.copy:
+        content: "{{ traefik_redirects_settings | to_nice_json }}\n"
+        dest: /usr/local/lib/traefik-redirects/settings.json
+        owner: root
+        group: root
+        mode: "0644"
+      vars:
+        traefik_redirects_settings:
+          group: "{{ traefik_redirects_group }}"
+          entrypoints: "{{ traefik_entrypoints | map(attribute='name') | list }}"
+          list: /etc/traefik-redirects/redirects.yml
+          output: "{{ traefik_dir }}/dynamic/group-redirects.yml"
+
+    - name: Install the traefik-redirects commands
+      ansible.builtin.copy:
+        src: "traefik-redirects/{{ item.name }}"
+        dest: "{{ item.dir }}/{{ item.name }}"
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - {name: traefik-redirects, dir: /usr/local/bin}
+        - {name: traefik-redirects-apply, dir: /usr/local/sbin}
+      loop_control:
+        label: "{{ item.dir }}/{{ item.name }}"
+
+    - name: Create the directory of the members' list
+      ansible.builtin.file:
+        path: /etc/traefik-redirects
+        state: directory
+        owner: root
+        group: "{{ traefik_redirects_group }}"
+        mode: "0750"
+
+    - name: Create an empty members' list
+      ansible.builtin.copy:
+        content: "# Edit with: traefik-redirects edit\n"
+        dest: /etc/traefik-redirects/redirects.yml
+        owner: root
+        group: "{{ traefik_redirects_group }}"
+        mode: "0640"
+        force: false
+
+    - name: Allow the group the apply command
+      ansible.builtin.template:
+        src: traefik-redirects-sudoers.j2
+        dest: /etc/sudoers.d/traefik-redirects
+        owner: root
+        group: root
+        mode: "0440"
+        validate: visudo -cf %s
+
+    # The stored list is rendered again, so a newer role changes the
+    # generated file too. An invalid list keeps the live file.
+    - name: Render the members' redirects again
+      ansible.builtin.command: /usr/local/sbin/traefik-redirects-apply --regenerate
+      register: traefik_redirects_regenerate
+      changed_when: traefik_redirects_regenerate.stdout == 'changed'
+
+    - name: Warn about an invalid members' list
+      noixdev.infra.warn:
+        msg: >-
+          /etc/traefik-redirects/redirects.yml fails today's checks
+          ({{ traefik_redirects_regenerate.stdout | regex_replace('^invalid: ', '') }});
+          {{ traefik_dir }}/dynamic/group-redirects.yml stays as it was until a
+          member fixes the list with traefik-redirects edit.
+      when: traefik_redirects_regenerate.stdout is match('invalid:')
+
+- name: Remove the traefik-redirects command
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/sudoers.d/traefik-redirects
+    - /usr/local/bin/traefik-redirects
+    - /usr/local/sbin/traefik-redirects-apply
+    - /usr/local/lib/traefik-redirects
+  when: traefik_redirects_group | length == 0

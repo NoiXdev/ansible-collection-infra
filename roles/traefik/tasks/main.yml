@@ -80,6 +80,16 @@
     traefik_reserved_files_re: '^(redirects\.yml\Z|group-redirects\.yml\Z|custom-)'
     quiet: true
 
+- name: Check the redirect group
+  ansible.builtin.assert:
+    that:
+      - traefik_redirects_group is string
+      - traefik_redirects_group == "" or traefik_redirects_group is match('^[a-z_][a-z0-9_-]{0,31}\Z')
+    fail_msg: >-
+      traefik_redirects_group must be a group name (lower-case letters, digits,
+      _ and -, at most 32 characters) or empty.
+    quiet: true
+
 - name: Check the redirects
   when: traefik_redirects | length > 0
   vars:
@@ -371,6 +381,9 @@
     path: "{{ traefik_dir }}/dynamic/redirects.yml"
     state: absent
   when: traefik_redirects | length == 0 and traefik_redirects_stat.stat.exists
+
+- name: The traefik-redirects command for the redirect group
+  ansible.builtin.include_tasks: redirects_group.yml
 
 - name: Write the static configuration
   ansible.builtin.template:

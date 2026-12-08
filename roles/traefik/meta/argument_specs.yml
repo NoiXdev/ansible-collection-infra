@@ -215,6 +215,15 @@ argument_specs:
             type: int
             default: 10000
             description: Router priority, 1 to 1000000; above the apps' routers by default.
+      traefik_redirects_group:
+        type: str
+        default: ""
+        description:
+          - A group (created by the role) whose members manage redirects without root through
+            the traefik-redirects command. They get passwordless sudo for one root command
+            without arguments. The list is /etc/traefik-redirects/redirects.yml, the
+            generated file <traefik_dir>/dynamic/group-redirects.yml.
+          - Empty removes the command and the sudo rule; the list and its redirects stay.
       traefik_dynamic_files:
         type: dict
         description:

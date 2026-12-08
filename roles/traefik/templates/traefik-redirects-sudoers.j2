@@ -1,0 +1,4 @@
+# {{ ansible_managed }}
+# Members of {{ traefik_redirects_group }} may run the apply command of
+# traefik-redirects, without arguments ("" forbids them), nothing else.
+%{{ traefik_redirects_group }} ALL=(root) NOPASSWD: /usr/local/sbin/traefik-redirects-apply ""

@@ -117,6 +117,13 @@ traefik_error_pages_routes: []
 #     priority: 20000               # default 10000, at most 1000000
 traefik_redirects: []
 
+# Members of this group (it is created; add users to it yourself) manage
+# redirects without root: "traefik-redirects edit" opens the list in an
+# editor, checks it and puts it live as <traefik_dir>/dynamic/group-redirects.yml.
+# They get sudo for one root command without arguments, nothing else.
+# Empty: no command; an earlier list and its redirects stay.
+traefik_redirects_group: ""
+
 # Extra files for the file provider: {file name: YAML content}. Not
 # redirects.yml, group-redirects.yml, error-pages.yml or custom-* (those
 # belong to the role, the traefik-redirects command or hand-written files).
