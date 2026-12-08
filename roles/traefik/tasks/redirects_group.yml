@@ -68,9 +68,10 @@
         group: "{{ traefik_redirects_group }}"
         mode: "0750"
 
+    # Empty, so the first edit starts from the command's example.
     - name: Create an empty members' list
       ansible.builtin.copy:
-        content: "# Edit with: traefik-redirects edit\n"
+        content: ""
         dest: /etc/traefik-redirects/redirects.yml
         owner: root
         group: "{{ traefik_redirects_group }}"

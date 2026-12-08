@@ -150,6 +150,9 @@ put /tmp/bad.yml <<'YAML'
   to: ftp://bad.test
 YAML
 printf '[]\n' | put /tmp/empty.yml
+# The first edit starts from the example (the editor fails without it).
+member redir env EDITOR="grep -q Example:" traefik-redirects edit </dev/null | grep -qx "No changes." \
+  || { echo "the first edit did not start from the example" >&2; exit 1; }
 member redir traefik-redirects apply /tmp/member.yml || { echo "a member could not apply a valid list" >&2; exit 1; }
 expect_redirect member.test https://new.test/member
 before="$(sums)"
