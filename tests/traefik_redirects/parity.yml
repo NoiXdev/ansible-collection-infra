@@ -1,0 +1,45 @@
+---
+# The role's redirects template and the redirect command's library must
+# render the same redirects for every valid list of cases.json (parity.py
+# compares them). Runs on the controller; run.sh calls it.
+- name: Render the valid redirect lists with the role's template
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    parity_cases: "{{ lookup('file', playbook_dir ~ '/cases.json') | from_json }}"
+    parity_root: "{{ playbook_dir | dirname | dirname }}"
+  tasks:
+    - name: Make a work directory
+      ansible.builtin.tempfile:
+        state: directory
+      register: parity_dir
+
+    - name: Render with the role's template
+      ansible.builtin.template:
+        src: "{{ parity_root }}/roles/traefik/templates/redirects.yml.j2"
+        dest: "{{ parity_dir.path }}/role-{{ parity_index }}.yml"
+        mode: "0644"
+      vars:
+        traefik_redirects: "{{ item }}"
+        traefik_redirects_marker: "# parity"
+      loop: "{{ parity_cases.valid }}"
+      loop_control:
+        index_var: parity_index
+        label: "list {{ parity_index }}"
+
+    - name: Compare with the library
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -I
+          - "{{ playbook_dir }}/parity.py"
+          - "{{ parity_root }}/roles/traefik/files/traefik-redirects"
+          - "{{ playbook_dir }}/cases.json"
+          - "{{ parity_dir.path }}"
+      changed_when: false
+
+    - name: Remove the work directory
+      ansible.builtin.file:
+        path: "{{ parity_dir.path }}"
+        state: absent

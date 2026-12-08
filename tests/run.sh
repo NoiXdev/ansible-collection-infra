@@ -18,6 +18,10 @@ noix_link_collection "$root" "$out"
 export ANSIBLE_COLLECTIONS_PATH="$out:${ANSIBLE_COLLECTIONS_PATH:-$HOME/.ansible/collections}"
 export ANSIBLE_HOST_KEY_CHECKING=False
 
+echo "== the role's redirects template and the redirect command's library agree"
+ansible-playbook -i localhost, "$here/traefik_redirects/parity.yml" >"$out/redirects-parity.log" 2>&1 \
+  || { cat "$out/redirects-parity.log" >&2; echo "the redirect command renders other redirects than the role" >&2; exit 1; }
+
 docker rm -f "$host" >/dev/null 2>&1 || true
 noix_cache_run=() && noix_cache_array noix_cache_run noix_cache_run_args
 noix_cache_dind=() && noix_cache_array noix_cache_dind noix_cache_dind_args

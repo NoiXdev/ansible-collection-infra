@@ -51,11 +51,13 @@ jobs:
       - run: tests/attest/selftest.sh
 
   release-tool:
-    # Unit tests: the release tool that release.yml calls, and the waf plugin checker.
+    # Unit tests: the release tool that release.yml calls, the waf plugin checker and
+    # the libraries the roles ship (garage filter, traefik-redirects).
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
       - run: python3 -I -m unittest discover -s .github/release -p test_release.py
       - run: python3 -I -m unittest discover -s tests/waf -p 'test_*.py'
       - run: python3 -I -m unittest discover -s tests/garage -p 'test_*.py'
+      - run: python3 -I -m unittest discover -s tests/traefik_redirects -p 'test_*.py'
       - run: python3 -I -m unittest discover -s tests/cache -p 'test_*.py'
