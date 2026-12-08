@@ -45,6 +45,13 @@ argument_specs:
         description: >-
           Server only, with portainer_host. Traefik middlewares for the route, such as
           anubis@file; joined with commas into the router's middlewares label.
+      portainer_traefik_name:
+        type: str
+        description: >-
+          Server only, with portainer_host. Name of the Traefik router and service; the
+          login router and its middlewares get <name>-login, -login-client, -login-all and
+          -login-total. Letters, digits, dashes and underscores; each server on one host
+          needs its own. Defaults to portainer_project.
       portainer_login_limit:
         type: bool
         description: >-
@@ -72,6 +79,12 @@ argument_specs:
         type: list
         elements: str
         description: Server only. Addresses the UI port 9443 is published on.
+      portainer_docker_socket:
+        type: bool
+        description: >-
+          Server only. Mount the host's Docker socket, which gives the server its local
+          environment. false runs a server only for agents, without control of this
+          host's Docker. An agent always needs the socket.
       portainer_agent_bind:
         type: list
         elements: str

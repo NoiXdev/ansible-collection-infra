@@ -8,7 +8,9 @@ services:
     command: [--admin-password-file, /run/secrets/portainer_admin_password]
 {% endif %}
     volumes:
+{% if portainer_docker_socket | bool %}
       - /var/run/docker.sock:/var/run/docker.sock
+{% endif %}
       - portainer-data:/data
 {% if portainer_admin_password %}
       - ./admin_password:/run/secrets/portainer_admin_password:ro
@@ -20,40 +22,41 @@ services:
 {% endfor %}
 {% endif %}
 {% if portainer_host %}
+{% set name = portainer_traefik_name %}
     networks: [default, proxy]
     labels:
       - traefik.enable=true
-      - "traefik.http.routers.portainer.rule=Host(`{{ portainer_host }}`)"
+      - "traefik.http.routers.{{ name }}.rule=Host(`{{ portainer_host }}`)"
 {% if portainer_traefik_entrypoint %}
-      - traefik.http.routers.portainer.entrypoints={{ portainer_traefik_entrypoint }}
+      - traefik.http.routers.{{ name }}.entrypoints={{ portainer_traefik_entrypoint }}
 {% endif %}
 {% if portainer_traefik_middlewares | length > 0 %}
-      - "traefik.http.routers.portainer.middlewares={{ portainer_traefik_middlewares | join(',') }}"
+      - "traefik.http.routers.{{ name }}.middlewares={{ portainer_traefik_middlewares | join(',') }}"
 {% endif %}
 {% if portainer_login_limit | bool %}
       # Portainer's own login limiter sees Traefik as the only client and locks
       # everyone out for an hour; these limits keep logins below its threshold.
       # Portainer decodes %2F, so the rule must match it too. Logout is free.
-      - "traefik.http.routers.portainer-login.rule=Host(`{{ portainer_host }}`) && Method(`POST`) && PathRegexp(`(?i)^/api(/|%2f)auth`) && !Path(`/api/auth/logout`)"
-      - traefik.http.routers.portainer-login.service=portainer
+      - "traefik.http.routers.{{ name }}-login.rule=Host(`{{ portainer_host }}`) && Method(`POST`) && PathRegexp(`(?i)^/api(/|%2f)auth`) && !Path(`/api/auth/logout`)"
+      - traefik.http.routers.{{ name }}-login.service={{ name }}
 {% if portainer_traefik_entrypoint %}
-      - traefik.http.routers.portainer-login.entrypoints={{ portainer_traefik_entrypoint }}
+      - traefik.http.routers.{{ name }}-login.entrypoints={{ portainer_traefik_entrypoint }}
 {% endif %}
-      - "traefik.http.routers.portainer-login.middlewares={{ (portainer_traefik_middlewares + ['portainer-login-client', 'portainer-login-all', 'portainer-login-total']) | join(',') }}"
-      - traefik.http.middlewares.portainer-login-client.ratelimit.average=1
-      - traefik.http.middlewares.portainer-login-client.ratelimit.period={{ portainer_login_client_interval | int }}s
-      - traefik.http.middlewares.portainer-login-client.ratelimit.burst={{ portainer_login_client_burst | int }}
-      - traefik.http.middlewares.portainer-login-client.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64
+      - "traefik.http.routers.{{ name }}-login.middlewares={{ (portainer_traefik_middlewares + [name ~ '-login-client', name ~ '-login-all', name ~ '-login-total']) | join(',') }}"
+      - traefik.http.middlewares.{{ name }}-login-client.ratelimit.average=1
+      - traefik.http.middlewares.{{ name }}-login-client.ratelimit.period={{ portainer_login_client_interval | int }}s
+      - traefik.http.middlewares.{{ name }}-login-client.ratelimit.burst={{ portainer_login_client_burst | int }}
+      - traefik.http.middlewares.{{ name }}-login-client.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64
       # The total needs one source for every request. Clients can vary the Host
       # header, so Traefik sets a header of its own, over one a client sent.
-      - traefik.http.middlewares.portainer-login-all.headers.customrequestheaders.X-Portainer-Login-Limit=all
-      - traefik.http.middlewares.portainer-login-total.ratelimit.average=1
-      - traefik.http.middlewares.portainer-login-total.ratelimit.period={{ portainer_login_total_interval | int }}s
-      - traefik.http.middlewares.portainer-login-total.ratelimit.burst={{ portainer_login_total_burst | int }}
-      - traefik.http.middlewares.portainer-login-total.ratelimit.sourcecriterion.requestheadername=X-Portainer-Login-Limit
+      - traefik.http.middlewares.{{ name }}-login-all.headers.customrequestheaders.X-Portainer-Login-Limit=all
+      - traefik.http.middlewares.{{ name }}-login-total.ratelimit.average=1
+      - traefik.http.middlewares.{{ name }}-login-total.ratelimit.period={{ portainer_login_total_interval | int }}s
+      - traefik.http.middlewares.{{ name }}-login-total.ratelimit.burst={{ portainer_login_total_burst | int }}
+      - traefik.http.middlewares.{{ name }}-login-total.ratelimit.sourcecriterion.requestheadername=X-Portainer-Login-Limit
 {% endif %}
       # Plain HTTP stays on the compose networks; Traefik terminates TLS.
-      - traefik.http.services.portainer.loadbalancer.server.port=9000
+      - traefik.http.services.{{ name }}.loadbalancer.server.port=9000
 {% endif %}
     restart: unless-stopped
 

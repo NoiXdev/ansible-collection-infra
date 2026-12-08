@@ -21,6 +21,10 @@ portainer_traefik_entrypoint: ""
 # Server only, with portainer_host: Traefik middlewares of the UI route, such
 # as anubis@file, joined with commas into the router's middlewares label.
 portainer_traefik_middlewares: []
+# Server only, with portainer_host: the name of the Traefik router and service;
+# the login router and its middlewares are named <name>-login, -login-client,
+# -login-all and -login-total. Give each server on one host its own name.
+portainer_traefik_name: "{{ portainer_project }}"
 
 # Server only, with portainer_host: limit logins in Traefik, per client and in
 # total. Portainer's own limiter (a burst of 10 logins, then one a second, else
@@ -39,6 +43,12 @@ portainer_login_total_interval: 5
 
 # server: also publish the UI (9443) on these addresses; empty publishes nothing
 portainer_bind: []
+
+# Server only: mount the host's Docker socket, which gives the server its
+# "local" environment. false: a server only for agents, without control of
+# this host's Docker. Switching an existing server to false leaves its local
+# environment in Portainer, unreachable; remove it in the UI (Environments).
+portainer_docker_socket: true
 
 # agent: addresses the agent port (9001) is published on; required
 portainer_agent_bind: []
