@@ -64,6 +64,20 @@
       until: verify_portainer_login.status == 200
       failed_when: verify_portainer_login.json.jwt | default('') | length == 0
 
+    - name: Read the Portainer compose file
+      ansible.builtin.slurp:
+        src: /opt/portainer/compose.yaml
+      register: verify_portainer_compose
+
+    # With the default portainer_traefik_name the names stay those of v0.10.0.
+    - name: The Portainer routers keep their names
+      ansible.builtin.assert:
+        that:
+          - "'traefik.http.routers.portainer.rule' in verify_portainer_compose.content | b64decode"
+          - "'portainer-login-client' in verify_portainer_compose.content | b64decode"
+        fail_msg: The default Traefik names of the Portainer server changed.
+        quiet: true
+
     - name: Traefik answers on a separate host port
       ansible.builtin.uri:
         url: http://127.0.0.1:18081/

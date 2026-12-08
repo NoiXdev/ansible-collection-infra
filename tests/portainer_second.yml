@@ -1,0 +1,131 @@
+---
+# A second Portainer server on the host of the first: its own project,
+# directory, Traefik names, admin and agent secret, and no Docker socket.
+# run.sh runs it twice (the second run must change nothing) and removes it.
+- name: Second Portainer server next to the first
+  hosts: testhost
+  vars_files: [vars.yml]
+  vars:
+    second_admin_password: test-admin-password-bbbb
+  tasks:
+    - name: Read the first server's compose file before
+      ansible.builtin.stat:
+        path: /opt/portainer/compose.yaml
+        checksum_algorithm: sha256
+      register: second_first_before
+
+    - name: Read when the first server's container started, before
+      ansible.builtin.command: >-
+        docker ps --filter label=com.docker.compose.project=portainer
+        --format {% raw %}'{{.ID}} {{.Status}}'{% endraw %}
+      register: second_first_started_before
+      changed_when: false
+
+    - name: Install the second server
+      ansible.builtin.include_role:
+        name: noixdev.infra.portainer
+      vars:
+        portainer_project: portainer-b
+        portainer_dir: /opt/portainer-b
+        portainer_host: portainer-b.test
+        portainer_docker_socket: false
+        portainer_traefik_middlewares: []
+        portainer_login_limit: true
+        portainer_admin_password: "{{ second_admin_password }}"
+        portainer_agent_secret: test-agent-secret-bbbbbbbbbbbbbbbb
+
+    - name: Traefik routes both servers
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        headers: { Host: "{{ item }}" }
+        status_code: [200, 307]
+      register: second_routed
+      retries: 15
+      delay: 2
+      until: second_routed.status in [200, 307]
+      loop: [portainer.test, portainer-b.test]
+
+    - name: Log in on both servers
+      ansible.builtin.uri:
+        url: http://127.0.0.1/api/auth
+        method: POST
+        headers: { Host: "{{ item.host }}" }
+        body_format: json
+        body: { username: admin, password: "{{ item.password }}" }
+      register: second_login
+      retries: 15
+      delay: 2
+      until: second_login.status == 200
+      failed_when: second_login.json.jwt | default('') | length == 0
+      no_log: true
+      loop:
+        - { host: portainer.test, password: "{{ portainer_admin_password }}" }
+        - { host: portainer-b.test, password: "{{ second_admin_password }}" }
+
+    - name: List the second server's environments
+      ansible.builtin.uri:
+        url: http://127.0.0.1/api/endpoints
+        headers:
+          Host: portainer-b.test
+          Authorization: "Bearer {{ second_login.results[1].json.jwt }}"
+      register: second_endpoints
+      no_log: true
+
+    - name: The second server has no environment
+      ansible.builtin.assert:
+        that: second_endpoints.json == []
+        fail_msg: "The second server has environments: {{ second_endpoints.json | map(attribute='Name') | list }}"
+        quiet: true
+
+    - name: Inspect the second server's container
+      ansible.builtin.shell: docker inspect $(docker ps -q --filter label=com.docker.compose.project=portainer-b)
+      register: second_inspect
+      changed_when: false
+
+    - name: The second server has no Docker socket
+      ansible.builtin.assert:
+        that:
+          - second_inspect.stdout | from_json | length == 1
+          - >-
+            (second_inspect.stdout | from_json)[0].Mounts | map(attribute='Destination')
+            | select('equalto', '/var/run/docker.sock') | list | length == 0
+        fail_msg: The second server's container mounts the Docker socket (or is not one container).
+        quiet: true
+
+    - name: Read the second server's compose file
+      ansible.builtin.slurp:
+        src: /opt/portainer-b/compose.yaml
+      register: second_compose
+
+    - name: The second server has Traefik names of its own
+      ansible.builtin.assert:
+        that:
+          - "'traefik.http.routers.portainer-b.rule' in second_compose.content | b64decode"
+          - "'traefik.http.routers.portainer-b-login.rule' in second_compose.content | b64decode"
+          - "'portainer-b-login-client' in second_compose.content | b64decode"
+        fail_msg: The second server's compose file lacks its own router or middleware names.
+        quiet: true
+
+    - name: Read the first server's compose file after
+      ansible.builtin.stat:
+        path: /opt/portainer/compose.yaml
+        checksum_algorithm: sha256
+      register: second_first_after
+
+    - name: Read when the first server's container started, after
+      ansible.builtin.command: >-
+        docker ps --filter label=com.docker.compose.project=portainer
+        --format {% raw %}'{{.ID}} {{.Status}}'{% endraw %}
+      register: second_first_started_after
+      changed_when: false
+
+    - name: The first server is untouched
+      ansible.builtin.assert:
+        that:
+          - second_first_after.stat.checksum == second_first_before.stat.checksum
+          - second_first_started_after.stdout.split(' ')[0] == second_first_started_before.stdout.split(' ')[0]
+        fail_msg: >-
+          The second server changed the first: compose file
+          {{ 'changed' if second_first_after.stat.checksum != second_first_before.stat.checksum else 'unchanged' }},
+          container {{ second_first_started_before.stdout }} -> {{ second_first_started_after.stdout }}.
+        quiet: true

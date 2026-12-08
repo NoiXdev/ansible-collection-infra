@@ -1,0 +1,37 @@
+---
+# The portainer role must refuse an invalid Traefik name and an invalid Docker
+# socket switch before it touches the host. run.sh picks the case with
+# -e test_case=<name>.
+- name: Portainer instance settings that must be refused
+  hosts: testhost
+  vars_files: [vars.yml]
+  vars:
+    test_cases:
+      name_dot:
+        portainer_traefik_name: a.b
+      name_at:
+        portainer_traefik_name: a@b
+      name_empty:
+        portainer_traefik_name: ""
+      name_space:
+        portainer_traefik_name: a b
+      socket_agent:
+        portainer_mode: agent
+        portainer_agent_bind: ["127.0.0.1"]
+        portainer_docker_socket: false
+      # The argument spec reads y as true, the bool filter as false.
+      socket_misread:
+        portainer_docker_socket: "y"
+  tasks:
+    - name: Run the role with the case's settings
+      ansible.builtin.include_role:
+        name: noixdev.infra.portainer
+      vars:
+        portainer_dir: /opt/portainer-inst-invalid
+        portainer_project: portainer-inst-invalid
+        portainer_mode: "{{ test_cases[test_case].portainer_mode | default('server') }}"
+        portainer_agent_bind: "{{ test_cases[test_case].portainer_agent_bind | default([]) }}"
+        portainer_host: portainer-inst.test
+        portainer_traefik_middlewares: []
+        portainer_traefik_name: "{{ test_cases[test_case].portainer_traefik_name | default('portainer-inst-invalid') }}"
+        portainer_docker_socket: "{{ test_cases[test_case].portainer_docker_socket | default(true) }}"

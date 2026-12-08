@@ -70,6 +70,17 @@ play "$here/converge.yml" >"$out/portainer-mw-on.log" \
 play "$here/verify.yml" >"$out/portainer-mw-on-verify.log" \
   || { cat "$out/portainer-mw-on-verify.log" >&2; echo "the Portainer route did not get its middlewares back" >&2; exit 1; }
 
+echo "== portainer second server on the same host"
+play "$here/portainer_second.yml" >"$out/portainer-second.log" 2>&1 \
+  || { cat "$out/portainer-second.log" >&2; echo "a second Portainer server next to the first failed" >&2; exit 1; }
+play "$here/portainer_second.yml" >"$out/portainer-second-again.log" 2>&1 \
+  || { cat "$out/portainer-second-again.log" >&2; exit 1; }
+grep -Eq 'changed=0 +unreachable=0 +failed=0' "$out/portainer-second-again.log" \
+  || { cat "$out/portainer-second-again.log" >&2; echo "the second run of the second server changed something" >&2; exit 1; }
+docker exec "$host" sh -c 'cd /opt/portainer-b && docker compose down -v && cd / && rm -rf /opt/portainer-b' \
+  >"$out/portainer-second-down.log" 2>&1 \
+  || { cat "$out/portainer-second-down.log" >&2; echo "removing the second server failed" >&2; exit 1; }
+
 echo "== idempotence once the workers have enrolled"
 play "$here/converge.yml" | tee "$out/idempotence-enrolled.log"
 grep -Eq 'changed=0 +unreachable=0 +failed=0' "$out/idempotence-enrolled.log" \
@@ -142,6 +153,22 @@ for case in agent nohost comma space newline empty dict emptydict nested null qu
     || { cat "$out/portainer-mw-$case.log" >&2; echo "case $case was not refused for its middlewares" >&2; exit 1; }
   docker exec "$host" test ! -e /opt/portainer-mw-invalid \
     || { echo "portainer changed the host before checking the route middlewares (case $case)" >&2; exit 1; }
+done
+
+echo "== portainer refuses invalid instance settings"
+for case in name_dot name_at name_empty name_space socket_agent socket_misread; do
+  case "$case" in
+    name_*) msg="must be a Traefik name" ;;
+    socket_agent) msg="an agent needs the Docker socket" ;;
+    socket_misread) msg="portainer_docker_socket must be true or false" ;;
+  esac
+  if play "$here/portainer_instances_invalid.yml" -e "test_case=$case" >"$out/portainer-inst-$case.log" 2>&1; then
+    echo "portainer accepted the instance settings of case $case" >&2; exit 1
+  fi
+  grep -qF "$msg" "$out/portainer-inst-$case.log" \
+    || { cat "$out/portainer-inst-$case.log" >&2; echo "case $case was not refused with: $msg" >&2; exit 1; }
+  docker exec "$host" test ! -e /opt/portainer-inst-invalid \
+    || { echo "portainer changed the host before checking the instance settings (case $case)" >&2; exit 1; }
 done
 
 echo "== portainer agent registers itself"
