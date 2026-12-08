@@ -1,0 +1,184 @@
+#!/usr/bin/python3 -I
+# Managed by Ansible (noixdev.infra traefik role).
+"""traefik-redirects: show, edit, apply or check this host's group redirects.
+
+Runs as the caller. Edits happen in the caller's own editor on a private
+copy; only a checked list goes to the root side, through
+'sudo -n /usr/local/sbin/traefik-redirects-apply' on standard input.
+TRAEFIK_REDIRECTS_SETTINGS and TRAEFIK_REDIRECTS_APPLY exist for tests;
+they change only what the caller runs with the caller's own rights.
+"""
+
+import grp
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+
+sys.path[:0] = ["/usr/local/lib/traefik-redirects", os.path.dirname(os.path.realpath(__file__))]
+import redirects_lib as lib  # noqa: E402
+
+APPLY = "/usr/local/sbin/traefik-redirects-apply"
+USAGE = """usage: traefik-redirects show | edit | apply FILE | check FILE
+
+  show        print the current redirects
+  edit        edit them in $VISUAL, $EDITOR or nano; they go live when valid
+  apply FILE  check FILE and make it the new list
+  check FILE  only check FILE
+
+Each entry: name, from (a host or a list), to (an http(s) URL), and
+optionally path or path_prefix, permanent (true: 301, false: 302),
+keep_path, entrypoints, priority. Changes are logged with your name."""
+
+EXAMPLE = """# Redirects of this host, one entry per redirect. Example:
+#
+# - name: old-shop                 # a-z, 0-9 and -, unique
+#   from: shop.example.test        # a host, or a list of hosts
+#   to: https://example.test/shop  # where to send them
+#   path_prefix: /old              # optional: only below this path (or path: exact)
+#   permanent: true                # optional: 301 (false: 302)
+#
+# Save and close the editor to apply; it is checked first.
+"""
+
+
+def settings():
+    path = os.environ.get("TRAEFIK_REDIRECTS_SETTINGS", "/usr/local/lib/traefik-redirects/settings.json")
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def current(s):
+    try:
+        with open(s["list"], "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return b""
+
+
+def allowed(s):
+    if os.geteuid() == 0:
+        return True
+    try:
+        gid = grp.getgrnam(s["group"]).gr_gid
+    except KeyError:
+        return False
+    return gid in os.getgroups() or gid == os.getgid()
+
+
+def ask(question):
+    try:
+        answer = input(question + " [Y/n] ")
+    except EOFError:
+        print()
+        return False
+    return answer.strip().lower() in ("", "y", "yes", "j", "ja")
+
+
+def problems(s, text):
+    try:
+        return lib.check(lib.load_list(text), s["entrypoints"])
+    except ValueError as err:
+        return [str(err)]
+
+
+def send(base, text):
+    cmd = os.environ.get("TRAEFIK_REDIRECTS_APPLY")
+    argv = shlex.split(cmd) if cmd else ([APPLY] if os.geteuid() == 0 else ["sudo", "-n", APPLY])
+    data = ("# base: %s\n" % base + text).encode("utf-8")
+    return subprocess.run(argv, input=data, check=False).returncode
+
+
+def show(s):
+    data = current(s).decode("utf-8", "replace")
+    try:
+        empty = not lib.load_list(data)
+    except ValueError:
+        empty = False
+    print(data, end="" if data.endswith("\n") or not data else "\n")
+    if empty:
+        print("(no redirects)")
+    return 0
+
+
+def check_file(s, path):
+    with open(path, encoding="utf-8") as f:
+        errors = problems(s, f.read())
+    for message in errors:
+        print(message, file=sys.stderr)
+    if not errors:
+        print("The list is valid.")
+    return 1 if errors else 0
+
+
+def apply_file(s, path):
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    errors = problems(s, text)
+    for message in errors:
+        print(message, file=sys.stderr)
+    if errors:
+        return 1
+    return send(lib.sha256(current(s)), text)
+
+
+def edit(s):
+    while True:
+        data = current(s)
+        base = lib.sha256(data)
+        start = data.decode("utf-8", "replace") or EXAMPLE
+        fd, tmp = tempfile.mkstemp(prefix="traefik-redirects-", suffix=".yml")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(start)
+            text = start
+            while True:
+                editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "nano"
+                if subprocess.run(shlex.split(editor) + [tmp], check=False).returncode != 0:
+                    print("The editor failed; nothing was changed.", file=sys.stderr)
+                    return 1
+                with open(tmp, encoding="utf-8") as f:
+                    text = f.read()
+                if text == start:
+                    print("No changes.")
+                    return 0
+                errors = problems(s, text)
+                if not errors:
+                    break
+                for message in errors:
+                    print(message, file=sys.stderr)
+                if not ask("Edit again?"):
+                    print("Nothing was changed.")
+                    return 1
+            rc = send(base, text)
+        finally:
+            os.unlink(tmp)
+        if rc != 2:
+            return rc
+        if not ask("Edit again from the current list? Your changes are lost."):
+            return 2
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(USAGE)
+        return 0 if argv else 3
+    s = settings()
+    if not allowed(s):
+        print("You are not in the group %s." % s["group"], file=sys.stderr)
+        return 4
+    cmd, args = argv[0], argv[1:]
+    if cmd == "show" and not args:
+        return show(s)
+    if cmd == "edit" and not args:
+        return edit(s)
+    if cmd in ("apply", "check") and len(args) == 1:
+        return apply_file(s, args[0]) if cmd == "apply" else check_file(s, args[0])
+    print(USAGE, file=sys.stderr)
+    return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,159 @@
+#!/usr/bin/python3 -I
+# Managed by Ansible (noixdev.infra traefik role).
+"""Root side of traefik-redirects: members of the redirect group run it
+through sudo without arguments and send '# base: <sha256>' plus the new
+list on standard input. It checks the list again, refuses a stale base,
+writes the list and the generated file Traefik reads, and logs who did it.
+
+--regenerate (root only, the role calls it) renders the stored list again.
+--settings is for tests; the sudo rule allows no arguments.
+"""
+
+import argparse
+import grp
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+sys.path[:0] = ["/usr/local/lib/traefik-redirects", os.path.dirname(os.path.realpath(__file__))]
+import redirects_lib as lib  # noqa: E402
+
+SETTINGS = "/usr/local/lib/traefik-redirects/settings.json"
+
+
+def fail(code, message):
+    print("traefik-redirects: " + message, file=sys.stderr)
+    return code
+
+
+def read(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return b""
+
+
+def write(path, data, mode, group=None):
+    """Write data through a temporary file in the same directory and a rename."""
+    directory = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix="." + os.path.basename(path) + ".")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        if group and os.geteuid() == 0:
+            os.chown(tmp, 0, grp.getgrnam(group).gr_gid)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def remove(path):
+    try:
+        os.unlink(path)
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def log(settings, message):
+    if not settings.get("log", True):
+        return
+    try:
+        subprocess.run(["logger", "-t", "traefik-redirects", message], check=False)
+    except OSError:
+        pass
+
+
+def by_name(entries):
+    return {str(e.get("name")): e for e in entries if isinstance(e, dict)}
+
+
+def regenerate(settings):
+    try:
+        entries = lib.load_list(read(settings["list"]).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as err:
+        print("invalid: %s" % err)
+        return 0
+    if lib.check(entries, settings["entrypoints"]):
+        bad = [str(e.get("name")) for e in entries if not isinstance(e, dict) or lib.check([e], settings["entrypoints"])]
+        print("invalid: " + (", ".join(bad) or "the names"))
+        return 0
+    if not entries:
+        print("changed" if remove(settings["output"]) else "unchanged")
+        return 0
+    data = lib.render(entries).encode("utf-8")
+    if read(settings["output"]) == data:
+        print("unchanged")
+        return 0
+    write(settings["output"], data, 0o644)
+    print("changed")
+    return 0
+
+
+def apply(settings):
+    try:
+        base, text = lib.parse_submission(sys.stdin.buffer.read(lib.MAX_SUBMISSION + 1))
+    except ValueError as err:
+        return fail(1, str(err))
+    current = read(settings["list"])
+    if lib.sha256(current) != base:
+        return fail(2, "someone else changed the list since you started; nothing was changed.")
+    try:
+        entries = lib.load_list(text)
+    except ValueError as err:
+        return fail(1, str(err))
+    errors = lib.check(entries, settings["entrypoints"])
+    if errors:
+        for message in errors:
+            print("traefik-redirects: " + message, file=sys.stderr)
+        return 1
+    try:
+        old = by_name(lib.load_list(current.decode("utf-8")))
+    except (ValueError, UnicodeDecodeError):
+        old = {}
+    new = by_name(entries)
+    if current:
+        write(settings["list"] + ".prev", current, 0o640, settings["group"])
+    write(settings["list"], text.encode("utf-8"), 0o640, settings["group"])
+    if entries:
+        write(settings["output"], lib.render(entries).encode("utf-8"), 0o644)
+    else:
+        remove(settings["output"])
+    added = sorted(set(new) - set(old))
+    removed = sorted(set(old) - set(new))
+    changed = sorted(n for n in set(new) & set(old) if new[n] != old[n])
+    who = os.environ.get("SUDO_USER") or "root"
+    log(settings, "%s applied %d redirects; added: %s; changed: %s; removed: %s" % (
+        who, len(entries), ", ".join(added) or "-", ", ".join(changed) or "-", ", ".join(removed) or "-"))
+    print("Applied %d redirects." % len(entries))
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--settings", default=SETTINGS)
+    parser.add_argument("--regenerate", action="store_true")
+    args, rest = parser.parse_known_args()
+    if rest:
+        return fail(3, "unexpected arguments: " + " ".join(rest))
+    try:
+        with open(args.settings, encoding="utf-8") as f:
+            settings = json.load(f)
+    except (OSError, ValueError) as err:
+        return fail(3, "cannot read the settings: %s" % err)
+    try:
+        return regenerate(settings) if args.regenerate else apply(settings)
+    except OSError as err:
+        return fail(3, str(err))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
