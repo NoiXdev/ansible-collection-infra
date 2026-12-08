@@ -13,8 +13,8 @@ import argparse
 import grp
 import json
 import os
-import subprocess
 import sys
+import syslog
 import tempfile
 
 sys.path[:0] = ["/usr/local/lib/traefik-redirects", os.path.dirname(os.path.realpath(__file__))]
@@ -66,10 +66,9 @@ def remove(path):
 def log(settings, message):
     if not settings.get("log", True):
         return
-    try:
-        subprocess.run(["logger", "-t", "traefik-redirects", message], check=False)
-    except OSError:
-        pass
+    # The syslog module, not the logger program: sudo may keep the member's PATH.
+    syslog.openlog("traefik-redirects", 0, syslog.LOG_AUTH)
+    syslog.syslog(syslog.LOG_NOTICE, message)
 
 
 def by_name(entries):
@@ -77,19 +76,25 @@ def by_name(entries):
 
 
 def regenerate(settings):
+    """Render the stored list again. Whatever the list holds, it prints
+    'invalid: ...' rather than fail, so a member's list never stops a converge."""
     try:
         entries = lib.load_list(read(settings["list"]).decode("utf-8"))
-    except (ValueError, UnicodeDecodeError) as err:
+        if lib.check(entries, settings["entrypoints"]):
+            bad = [str(e.get("name")) if isinstance(e, dict) else repr(e)
+                   for e in entries if not isinstance(e, dict) or lib.check([e], settings["entrypoints"])]
+            print("invalid: " + (", ".join(bad) or "the names"))
+            return 0
+        data = lib.render(entries).encode("utf-8") if entries else None
+    except Exception as err:  # noqa: BLE001 - any content of the list
         print("invalid: %s" % err)
         return 0
-    if lib.check(entries, settings["entrypoints"]):
-        bad = [str(e.get("name")) for e in entries if not isinstance(e, dict) or lib.check([e], settings["entrypoints"])]
-        print("invalid: " + (", ".join(bad) or "the names"))
-        return 0
-    if not entries:
+    if data is None:
         print("changed" if remove(settings["output"]) else "unchanged")
         return 0
-    data = lib.render(entries).encode("utf-8")
+    if not lib.traefik_can_read(data.decode("utf-8")):
+        print("invalid: the generated file would not be readable by Traefik")
+        return 0
     if read(settings["output"]) == data:
         print("unchanged")
         return 0
@@ -115,6 +120,9 @@ def apply(settings):
         for message in errors:
             print("traefik-redirects: " + message, file=sys.stderr)
         return 1
+    data = lib.render(entries).encode("utf-8") if entries else None
+    if data is not None and not lib.traefik_can_read(data.decode("utf-8")):
+        return fail(1, "the generated file would not be readable by Traefik; nothing was changed.")
     try:
         old = by_name(lib.load_list(current.decode("utf-8")))
     except (ValueError, UnicodeDecodeError):
@@ -123,8 +131,8 @@ def apply(settings):
     if current:
         write(settings["list"] + ".prev", current, 0o640, settings["group"])
     write(settings["list"], text.encode("utf-8"), 0o640, settings["group"])
-    if entries:
-        write(settings["output"], lib.render(entries).encode("utf-8"), 0o644)
+    if data is not None:
+        write(settings["output"], data, 0o644)
     else:
         remove(settings["output"])
     added = sorted(set(new) - set(old))
@@ -137,7 +145,18 @@ def apply(settings):
     return 0
 
 
+def through_sudo():
+    """Whether sudo started this very command (sudo sets SUDO_COMMAND; a
+    member cannot choose it). Ansible's become runs a shell instead."""
+    command = os.environ.get("SUDO_COMMAND", "").split(" ")[0]
+    return bool(command) and os.path.realpath(command) == os.path.realpath(__file__)
+
+
 def main():
+    # Through sudo the command takes no arguments, even if a sudo rule or a
+    # sudo implementation let some through.
+    if len(sys.argv) > 1 and through_sudo():
+        return fail(3, "this command takes no arguments when run through sudo.")
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--settings", default=SETTINGS)
     parser.add_argument("--regenerate", action="store_true")

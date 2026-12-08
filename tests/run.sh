@@ -164,6 +164,16 @@ grep -q "to must be an http(s) URL" "$out/redirects-member-bad.log" || { cat "$o
 rc=0; printf '# base: %064d\n[]\n' 0 | member redir sudo -n /usr/local/sbin/traefik-redirects-apply 2>/dev/null || rc=$?
 [ "$rc" = 2 ] || { echo "a stale base was not refused (rc $rc)" >&2; exit 1; }
 [ "$(sums)" = "$before" ] || { echo "a stale base changed something" >&2; exit 1; }
+# Through sudo: the root side checks again, and runs nothing from the member's PATH.
+docker exec "$host" sh -c 'mkdir -p /tmp/fakebin && printf "#!/bin/sh\ntouch /tmp/logger-ran\n" > /tmp/fakebin/logger && chmod 755 /tmp/fakebin/logger'
+base="$(docker exec "$host" sha256sum /etc/traefik-redirects/redirects.yml | cut -d' ' -f1)"
+rc=0; { printf '# base: %s\n' "$base"; docker exec "$host" cat /tmp/bad.yml; } \
+  | member redir sudo -n /usr/local/sbin/traefik-redirects-apply >/dev/null 2>&1 || rc=$?
+[ "$rc" = 1 ] || { echo "the root side did not refuse an invalid list (rc $rc)" >&2; exit 1; }
+{ printf '# base: %s\n' "$base"; docker exec "$host" cat /tmp/member.yml; } \
+  | member redir env PATH=/tmp/fakebin:/usr/bin:/bin sudo -n /usr/local/sbin/traefik-redirects-apply >/dev/null \
+  || { echo "a member could not apply through sudo" >&2; exit 1; }
+docker exec "$host" test ! -e /tmp/logger-ran || { echo "the root side ran logger from the member's PATH" >&2; exit 1; }
 if member redir sudo -n /usr/local/sbin/traefik-redirects-apply --regenerate </dev/null >/dev/null 2>&1; then
   echo "sudo let a member pass arguments to the apply command" >&2; exit 1
 fi

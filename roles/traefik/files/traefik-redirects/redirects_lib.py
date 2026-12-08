@@ -22,7 +22,9 @@ KEYS = {"name", "from", "to", "path", "path_prefix", "permanent", "keep_path", "
 
 _NAME_RE = re.compile(r"^[a-z0-9-]+\Z")
 _HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\Z")
-_URL_RE = re.compile(r"^https?://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?(/[^\s`'\"$]*)?\Z")
+# Printable ASCII without ` ' " $: Traefik's YAML parser refuses some
+# escapes of other characters, which would stop it reading dynamic/.
+_URL_RE = re.compile(r"^https?://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?(/[!#%&(-_a-~]*)?\Z")
 _PATH_RE = re.compile(r"^/[A-Za-z0-9._~!&()*+,;=:@/-]*\Z")
 _PRIORITY_RE = re.compile(r"^[1-9][0-9]*\Z")
 _BASE_RE = re.compile(r"^# base: ([0-9a-f]{64})\Z")
@@ -133,7 +135,7 @@ def render(entries):
     q = json.dumps
     lines = [HEADER, "http:", "  routers:"]
     for e in entries:
-        name = PREFIX + e["name"]
+        name = PREFIX + _text(e["name"])
         lines += ["    %s:" % name, "      rule: %s" % q(_rule(e)), "      priority: %d" % int(_text(e.get("priority", DEFAULT_PRIORITY)))]
         if e.get("entrypoints"):
             lines.append("      entryPoints: %s" % q(e["entrypoints"]))
@@ -142,13 +144,25 @@ def render(entries):
     for e in entries:
         regex, replacement = _regex(e)
         lines += [
-            "    %s%s:" % (PREFIX, e["name"]),
+            "    %s%s:" % (PREFIX, _text(e["name"])),
             "      redirectRegex:",
             "        regex: %s" % q(regex),
             "        replacement: %s" % q(replacement),
             "        permanent: %s" % q(to_bool(e.get("permanent", True))),
         ]
     return "\n".join(lines) + "\n"
+
+
+def traefik_can_read(text):
+    """Whether a YAML parser as strict as Traefik's (libyaml when PyYAML has
+    it) reads text as a mapping."""
+    import yaml
+
+    loader = yaml.CSafeLoader if getattr(yaml, "__with_libyaml__", False) else yaml.SafeLoader
+    try:
+        return isinstance(yaml.load(text, Loader=loader), dict)
+    except yaml.YAMLError:
+        return False
 
 
 def load_list(text):

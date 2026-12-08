@@ -48,9 +48,9 @@ class _Env:
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_apply(self, data=b"", *args):
+    def run_apply(self, data=b"", *args, env=None):
         return subprocess.run([sys.executable, "-I", APPLY, "--settings", str(self.settings), *args],
-                              input=data, capture_output=True, check=False)
+                              input=data, capture_output=True, check=False, env=env)
 
     def submit(self, text, base=None):
         if base is None:
@@ -76,6 +76,46 @@ class ApplyTest(_Env, unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn(b"to must be an http(s) URL", r.stderr)
         self.assertEqual((self.list.read_bytes(), self.output.read_bytes()), before)
+
+    def test_numeric_name(self):
+        # YAML loads 123 as a number; the checks accept it as the name "123".
+        r = self.submit("- name: 123\n  from: a.test\n  to: https://new.test/n\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("user-redirect-123:", self.output.read_text())
+
+    def test_regenerate_survives_any_list(self):
+        for text in ("- 5\n", "- name: 123\n  from: a.test\n  to: https://new.test/n\n"):
+            with self.subTest(text=text):
+                self.list.write_text(text)
+                r = self.run_apply(b"", "--regenerate")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertNotIn(b"Traceback", r.stderr)
+
+    def test_logger_not_taken_from_path(self):
+        # sudo may keep the member's PATH; the root side must not run a program from it.
+        fake = pathlib.Path(self.tmp.name) / "bin"
+        fake.mkdir()
+        marker = pathlib.Path(self.tmp.name) / "ran"
+        (fake / "logger").write_text("#!/bin/sh\ntouch %s\n" % marker)
+        (fake / "logger").chmod(0o755)
+        settings = json.loads(self.settings.read_text())
+        settings["log"] = True
+        self.settings.write_text(json.dumps(settings))
+        env = dict(os.environ, PATH="%s:%s" % (fake, os.environ.get("PATH", "")))
+        base = hashlib.sha256(b"").hexdigest()
+        r = self.run_apply(("# base: %s\n" % base + ONE).encode(), env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(marker.exists(), "the root side ran logger from PATH")
+
+    def test_arguments_refused_under_sudo(self):
+        # Through sudo the command takes no arguments, whatever the sudo rule says.
+        env = dict(os.environ, SUDO_COMMAND=os.path.realpath(APPLY) + " --settings " + str(self.settings))
+        base = hashlib.sha256(b"").hexdigest()
+        r = self.run_apply(("# base: %s\n" % base + ONE).encode(), env=env)
+        self.assertEqual(r.returncode, 3)
+        self.assertFalse(self.list.exists())
+        r = self.run_apply(b"", "--regenerate", env=env)
+        self.assertEqual(r.returncode, 3)
 
     def test_apply_broken_yaml(self):
         r = self.submit("- name: [a\n")

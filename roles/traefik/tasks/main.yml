@@ -94,7 +94,9 @@
   when: traefik_redirects | length > 0
   vars:
     traefik_redirect_host_re: '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\Z'
-    traefik_redirect_url_re: '^https?://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?(/[^\s`''"$]*)?\Z'
+    # Printable ASCII without ` ' " $ (as the traefik-redirects library): Traefik's
+    # YAML parser refuses some escapes of other characters.
+    traefik_redirect_url_re: '^https?://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?(/[!#%&(-_a-~]*)?\Z'
     # ASCII path characters without ?, #, %, quotes or $: Traefik matches the
     # request as sent, so anything else would never redirect.
     traefik_redirect_path_re: '^/[A-Za-z0-9._~!&()*+,;=:@/-]*\Z'

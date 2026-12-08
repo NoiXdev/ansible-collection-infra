@@ -68,7 +68,8 @@
   `custom-*` names. `path_prefix`
   is a string prefix, as Traefik's `PathPrefix`: `/old` also matches `/older` (and with
   `keep_path` sends it to `to` plus `er`); end it with `/` to match only below it. Paths take
-  only ASCII path characters, and `to` has no `?` or `#` while `keep_path` is on. A hand-written
+  only ASCII path characters, `to` only printable ASCII (percent-encode anything else), and
+  `to` has no `?` or `#` while `keep_path` is on. A hand-written
   file with broken YAML stops Traefik from reading any change in the directory, and after a
   restart from loading it at all; check Traefik's log after saving one.
 - `traefik`: redirects managed by users without root. Members of `traefik_redirects_group`

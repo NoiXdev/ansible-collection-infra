@@ -63,6 +63,13 @@
     "path_prefix": "/",
     "to": "https://new.test/r/"
    }
+  ],
+  [
+   {
+    "name": 123,
+    "from": "numeric.test",
+    "to": "https://new.test/numeric"
+   }
   ]
  ],
  "invalid": {
@@ -171,7 +178,7 @@
      "name": "umlaut",
      "from": "a.test",
      "to": "https://new.test",
-     "path_prefix": "/über"
+     "path_prefix": "/\u00fcber"
     }
    ],
    "fragment": "path or path_prefix"
@@ -244,6 +251,26 @@
     }
    ],
    "fragment": "priority must be"
+  },
+  "to_emoji": {
+   "traefik_redirects": [
+    {
+     "name": "emoji",
+     "from": "a.test",
+     "to": "https://new.test/\ud83d\ude00"
+    }
+   ],
+   "fragment": "to must be an http(s) URL"
+  },
+  "to_control": {
+   "traefik_redirects": [
+    {
+     "name": "control",
+     "from": "a.test",
+     "to": "https://new.test/a\u0001b"
+    }
+   ],
+   "fragment": "to must be an http(s) URL"
   }
  },
  "dynamic_files_invalid": {

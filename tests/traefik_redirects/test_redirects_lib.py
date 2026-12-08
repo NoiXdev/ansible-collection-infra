@@ -38,6 +38,21 @@ class CheckTest(unittest.TestCase):
                 errors = lib.check(spec["traefik_redirects"], ENTRYPOINTS)
                 self.assertTrue(any(spec["fragment"] in e for e in errors), errors)
 
+    def test_valid_cases_render_for_libyaml(self):
+        # Traefik's YAML parser refuses what libyaml refuses (surrogate escapes).
+        if yaml is None or not getattr(yaml, "__with_libyaml__", False):
+            self.skipTest("PyYAML without libyaml")
+        for i, entries in enumerate(CASES["valid"]):
+            with self.subTest(list=i):
+                self.assertIsInstance(yaml.load(lib.render(entries), Loader=yaml.CSafeLoader), dict)
+
+    def test_traefik_can_read(self):
+        if yaml is None or not getattr(yaml, "__with_libyaml__", False):
+            self.skipTest("PyYAML without libyaml")
+        self.assertTrue(lib.traefik_can_read("a: 1\n"))
+        self.assertFalse(lib.traefik_can_read('a: "\\ud83d\\ude00"\n'))
+        self.assertFalse(lib.traefik_can_read("a: [\n"))
+
     def test_valid_cases(self):
         for i, entries in enumerate(CASES["valid"]):
             with self.subTest(list=i):

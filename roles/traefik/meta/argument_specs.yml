@@ -190,7 +190,7 @@ argument_specs:
           to:
             type: str
             required: true
-            description: The http(s) URL to send to.
+            description: The http(s) URL to send to, printable ASCII (percent-encode anything else).
           path:
             type: str
             description: Only this exact path (starts with /). Not together with path_prefix.
