@@ -57,18 +57,32 @@
   `[]`) takes entries with `name`, `from` (one host or a list), `to` (an http(s) URL), `path` or
   `path_prefix`, `permanent` (default `true`: 301, `false`: 302), `keep_path` (default `true`:
   the rest of the path and the query are appended), `entrypoints` (default: Traefik's default
-  entrypoints) and `priority` (default `10000`, above the apps' routers). The role writes them
+  entrypoints) and `priority` (default `10000`, above the apps' routers; at most `1000000`, so
+  Traefik's own ACME challenge router stays on top). The role writes them
   to `<traefik_dir>/dynamic/redirects.yml` as router and middleware `redirect-<name>`; the file
   provider reads changes live, no container restarts. An empty list removes the file, but only
   one whose first line is the role's marker; someone's own `redirects.yml` stops the run before
   any change. Hand-written redirects go next to it as `custom-*.yml`; the role never writes,
   changes or removes them. Invalid entries are refused before any change, and
-  `traefik_dynamic_files` can no longer hold `redirects.yml` or `custom-*` names. `path_prefix`
+  `traefik_dynamic_files` can no longer hold `redirects.yml`, `group-redirects.yml` or
+  `custom-*` names. `path_prefix`
   is a string prefix, as Traefik's `PathPrefix`: `/old` also matches `/older` (and with
   `keep_path` sends it to `to` plus `er`); end it with `/` to match only below it. Paths take
   only ASCII path characters, and `to` has no `?` or `#` while `keep_path` is on. A hand-written
   file with broken YAML stops Traefik from reading any change in the directory, and after a
   restart from loading it at all; check Traefik's log after saving one.
+- `traefik`: redirects managed by users without root. Members of `traefik_redirects_group`
+  (default empty: off; the role creates the group, you add the users) run `traefik-redirects`
+  with `show`, `edit` (the list in `$VISUAL`, `$EDITOR` or nano, as themselves), `apply FILE`
+  and `check FILE`. The list, `/etc/traefik-redirects/redirects.yml`, takes the entries of
+  `traefik_redirects`, is checked the same way and goes live as
+  `<traefik_dir>/dynamic/group-redirects.yml` with routers named `user-redirect-<name>`; an
+  invalid list or one someone else changed in the meantime changes nothing. Members get
+  passwordless sudo for one root command, `/usr/local/sbin/traefik-redirects-apply`, without
+  arguments, nothing else; every change is logged (`journalctl -t traefik-redirects`). The role
+  installs `sudo` and `python3-yaml`, renders the stored list again on every run and only warns
+  when it no longer passes the checks. Setting the group empty again removes the command and the
+  sudo rule; the list and its redirects stay.
 
 ## 0.10.0 — 2026-12-02
 
