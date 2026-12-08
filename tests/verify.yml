@@ -9,6 +9,7 @@
       - { host: legacy.test, path: "/about.html?q=1", status: 301, location: "https://new.test/about?q=1" }
       - { host: legacy.test, path: "/shop/item?z=2", status: 302, location: "https://shop.test/" }
       - { host: dashy.test, path: /old/x, status: 301, location: "https://new.test/dashy/x" }
+      - { host: legacy.test, path: "/docs/x?q=1", status: 301, location: "https://new.test/docs/x?q=1" }
   tasks:
     - name: Manager answers health checks
       ansible.builtin.uri:

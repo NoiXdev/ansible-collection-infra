@@ -160,13 +160,13 @@ docker exec "$host" test ! -e /opt/traefik-invalid \
   || { echo "traefik touched the host before checking its settings" >&2; exit 1; }
 
 echo "== invalid redirect settings must fail"
-for case in bad_name dup_name host_tick host_space to_ftp to_dollar both_paths path_noslash \
-  bad_entrypoint bool_y prio_zero dyn_custom dyn_redirects; do
+for case in bad_name dup_name host_tick host_space to_ftp to_dollar to_nohost to_query_keep both_paths \
+  path_noslash path_query path_nonascii bad_entrypoint bool_y prio_zero dyn_custom dyn_redirects; do
   case "$case" in
     bad_name|dup_name) msg="need unique names" ;;
     host_*) msg="from must be host names" ;;
     to_*) msg="to must be an http(s) URL" ;;
-    both_paths|path_noslash) msg="path or path_prefix" ;;
+    both_paths|path_*) msg="path or path_prefix" ;;
     bad_entrypoint) msg="entrypoints must be" ;;
     bool_y) msg="permanent and keep_path must be true or false" ;;
     prio_zero) msg="priority must be" ;;

@@ -30,6 +30,10 @@ http:
 {%   elif r.path is defined %}
 {%     set regex = '^https?://[^/]+[^?]*(\\?.*)?$' %}
 {%     set replacement = r.to ~ '${1}' %}
+{%   elif r.path_prefix is defined and r.path_prefix is match('.*/$') %}
+{#     Keep the prefix's last / in the rest, so it stays between to and the rest. #}
+{%     set regex = '^https?://[^/]+' ~ (r.path_prefix[:-1] | regex_escape) ~ '(/.*)$' %}
+{%     set replacement = (r.to | regex_replace('/$', '')) ~ '${1}' %}
 {%   elif r.path_prefix is defined %}
 {%     set regex = '^https?://[^/]+' ~ (r.path_prefix | regex_escape) ~ '(.*)$' %}
 {%     set replacement = (r.to | regex_replace('/$', '')) ~ '${1}' %}

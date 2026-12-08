@@ -81,8 +81,10 @@
   when: traefik_redirects | length > 0
   vars:
     traefik_redirect_host_re: '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\Z'
-    traefik_redirect_url_re: '^https?://[^\s`''"$]+\Z'
-    traefik_redirect_path_re: '^/[^\s`''"$]*\Z'
+    traefik_redirect_url_re: '^https?://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?(/[^\s`''"$]*)?\Z'
+    # ASCII path characters without ?, #, %, quotes or $: Traefik matches the
+    # request as sent, so anything else would never redirect.
+    traefik_redirect_path_re: '^/[A-Za-z0-9._~!&()*+,;=:@/-]*\Z'
     traefik_redirect_bools: ['true', 'false', 'yes', 'no', 'on', 'off', '1', '0']
     traefik_redirect_names: "{{ traefik_redirects | map(attribute='name') | map('string') | list }}"
   block:
@@ -118,9 +120,12 @@
         that:
           - item.to is string
           - item.to is match(traefik_redirect_url_re)
+          - item.keep_path | default(true) | string | lower in ['false', 'no', 'off', '0']
+            or (item.to is not search('[?#]'))
         fail_msg: >-
-          traefik_redirects {{ item.name }}: to must be an http(s) URL without
-          spaces, quotes, backticks or $.
+          traefik_redirects {{ item.name }}: to must be an http(s) URL with a host,
+          without spaces, quotes, backticks or $, and without ? or # unless
+          keep_path is false.
         quiet: true
       loop: "{{ traefik_redirects }}"
       loop_control:
@@ -135,7 +140,8 @@
             or (item.path_prefix is string and item.path_prefix is match(traefik_redirect_path_re))
         fail_msg: >-
           traefik_redirects {{ item.name }}: set path or path_prefix, not both;
-          each starts with / and has no spaces, quotes, backticks or $.
+          each starts with / and has only ASCII letters, digits and
+          ._~!&()*+,;=:@/- (no spaces, quotes, ?, #, % or $).
         quiet: true
       loop: "{{ traefik_redirects }}"
       loop_control:

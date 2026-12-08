@@ -49,6 +49,11 @@ traefik_redirects:
     to: https://shop.test/
     permanent: false
     keep_path: false
+  # A prefix and a target that both end in /: the slash between them stays.
+  - name: slash
+    from: legacy.test
+    path_prefix: /docs/
+    to: https://new.test/docs/
   # A legacy path on a live app: the redirect wins, the rest stays the app's.
   - name: live
     from: dashy.test

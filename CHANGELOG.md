@@ -64,7 +64,9 @@
   any change. Hand-written redirects go next to it as `custom-*.yml`; the role never writes,
   changes or removes them. Invalid entries are refused before any change, and
   `traefik_dynamic_files` can no longer hold `redirects.yml` or `custom-*` names. `path_prefix`
-  is a string prefix, as Traefik's `PathPrefix`: `/old` also matches `/older`. A hand-written
+  is a string prefix, as Traefik's `PathPrefix`: `/old` also matches `/older` (and with
+  `keep_path` sends it to `to` plus `er`); end it with `/` to match only below it. Paths take
+  only ASCII path characters, and `to` has no `?` or `#` while `keep_path` is on. A hand-written
   file with broken YAML stops Traefik from reading any change in the directory, and after a
   restart from loading it at all; check Traefik's log after saving one.
 

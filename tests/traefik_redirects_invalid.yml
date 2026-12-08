@@ -20,6 +20,16 @@
         traefik_redirects: [{ name: ftp, from: a.test, to: "ftp://x.test" }]
       to_dollar:
         traefik_redirects: [{ name: dollar, from: a.test, to: "https://x.test/$1" }]
+      to_nohost:
+        traefik_redirects: [{ name: nohost, from: a.test, to: "https:///x" }]
+      # A query in the target and the rest of the path appended after it.
+      to_query_keep:
+        traefik_redirects: [{ name: query, from: a.test, to: "https://x.test/?a=1" }]
+      path_query:
+        traefik_redirects: [{ name: pquery, from: a.test, to: "https://new.test", path: "/a?b" }]
+      # Traefik matches the percent-encoded request, so this would never redirect.
+      path_nonascii:
+        traefik_redirects: [{ name: umlaut, from: a.test, to: "https://new.test", path_prefix: "/über" }]
       both_paths:
         traefik_redirects: [{ name: both, from: a.test, to: "https://new.test", path: /a, path_prefix: /b }]
       path_noslash:
