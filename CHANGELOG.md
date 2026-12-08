@@ -53,6 +53,20 @@
   `portainer-login-client@docker` in your own files) stop working. Set
   `portainer_traefik_name: portainer` to keep them. Changing `portainer_traefik_name` later
   does the same.
+- `traefik`: redirects, from Ansible or from a file on the host. `traefik_redirects` (default
+  `[]`) takes entries with `name`, `from` (one host or a list), `to` (an http(s) URL), `path` or
+  `path_prefix`, `permanent` (default `true`: 301, `false`: 302), `keep_path` (default `true`:
+  the rest of the path and the query are appended), `entrypoints` (default: Traefik's default
+  entrypoints) and `priority` (default `10000`, above the apps' routers). The role writes them
+  to `<traefik_dir>/dynamic/redirects.yml` as router and middleware `redirect-<name>`; the file
+  provider reads changes live, no container restarts. An empty list removes the file, but only
+  one whose first line is the role's marker; someone's own `redirects.yml` stops the run before
+  any change. Hand-written redirects go next to it as `custom-*.yml`; the role never writes,
+  changes or removes them. Invalid entries are refused before any change, and
+  `traefik_dynamic_files` can no longer hold `redirects.yml` or `custom-*` names. `path_prefix`
+  is a string prefix, as Traefik's `PathPrefix`: `/old` also matches `/older`. A hand-written
+  file with broken YAML stops Traefik from reading any change in the directory, and after a
+  restart from loading it at all; check Traefik's log after saving one.
 
 ## 0.10.0 — 2026-12-02
 
