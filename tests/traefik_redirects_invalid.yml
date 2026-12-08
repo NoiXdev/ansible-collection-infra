@@ -18,6 +18,10 @@
         name: noixdev.infra.traefik
       vars:
         traefik_dir: "{{ test_dir | default('/opt/traefik-redirects-invalid') }}"
+        # Without TLS, so the role needs no ACME settings to reach the redirect checks.
+        traefik_entrypoints:
+          - { name: web, port: 80 }
+          - { name: websecure, port: 443, as_default: true }
         traefik_redirects: "{{ test_cases[test_case].traefik_redirects | default([test_valid]) }}"
         traefik_dynamic_files: "{{ test_cases[test_case].traefik_dynamic_files | default({}) }}"
         traefik_redirects_group: "{{ test_cases[test_case].traefik_redirects_group | default('') }}"
