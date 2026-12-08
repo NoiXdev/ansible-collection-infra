@@ -9,6 +9,11 @@ if [ "$1" = -r ]; then
   exit 0
 fi
 echo "php $*" >>/flags/rc.calls
+# The role's reset of source packages without .git; tested on its own with
+# real PHP (tests/mailcow/composer_reset).
+case "$1" in
+  /web/.noix-roundcube-*/roundcube_composer_reset.php) exit 0 ;;
+esac
 if [ "$1" != bin/installto.sh ] || [ "$2" != -y ]; then
   echo "stub php: unexpected arguments: $*" >&2
   exit 2

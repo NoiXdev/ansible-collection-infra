@@ -470,6 +470,8 @@ rc_stub() {
   hx grep -qx 'apk add --no-cache rsync' "$rc_calls" || fail "rsync was not added: $(hx cat "$rc_calls")"
   hx grep -qx 'php bin/installto.sh -y /web/rc' "$rc_calls" || fail "installto.sh did not run as the guide says: $(hx cat "$rc_calls")"
   hx grep -qx 'composer update --no-dev -o --no-interaction' "$rc_calls" || fail "composer did not run: $(hx cat "$rc_calls")"
+  hx awk '/^php \/web\/\.noix-roundcube-[^\/]+\/roundcube_composer_reset\.php$/ { r = NR } /^composer update/ { c = NR } END { exit !(r && c && r < c) }' "$rc_calls" \
+    || fail "the source packages without .git were not forgotten before composer: $(hx cat "$rc_calls")"
   [ "$(rc_php_started)" != "$php_started" ] || fail "php-fpm-mailcow was not restarted"
   [ -z "$(rc_leftovers)" ] || fail "the update left its work directory: $(rc_leftovers)"
   verify
@@ -756,6 +758,10 @@ check_anubis() {
 }
 
 start_host
+echo "== the Roundcube composer reset forgets only vendor packages from source without .git"
+docker run --rm -v "$here/composer_reset:/t:ro" -v "$root/roles/mailcow/files:/s:ro" php:8.2-cli \
+  sh /t/check.sh /s/roundcube_composer_reset.php || fail "roundcube_composer_reset.php is wrong"
+
 echo "== prepare the host (Docker)"
 play "$here/prepare.yml" >"$out/prepare.log" 2>&1 || { cat "$out/prepare.log" >&2; fail "prepare failed"; }
 add_clients
