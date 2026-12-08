@@ -1,0 +1,266 @@
+{
+ "_comment": "Redirect cases for the role's checks (tests/traefik_redirects_invalid.yml) and the redirect command's library (tests/traefik_redirects/test_redirects_lib.py). Entrypoints: web, websecure, alt.",
+ "valid": [
+  [
+   {
+    "name": "host",
+    "from": [
+     "old.test",
+     "www.old.test"
+    ],
+    "to": "https://new.test"
+   },
+   {
+    "name": "exact",
+    "from": "legacy.test",
+    "path": "/about.html",
+    "to": "https://new.test/about"
+   },
+   {
+    "name": "prefix",
+    "from": "legacy.test",
+    "path_prefix": "/shop",
+    "to": "https://shop.test/",
+    "permanent": false,
+    "keep_path": false
+   },
+   {
+    "name": "slash",
+    "from": "legacy.test",
+    "path_prefix": "/docs/",
+    "to": "https://new.test/docs/"
+   },
+   {
+    "name": "live",
+    "from": "dashy.test",
+    "path_prefix": "/old",
+    "to": "https://new.test/dashy"
+   }
+  ],
+  [
+   {
+    "name": "edge",
+    "from": "edge.test",
+    "to": "https://new.test/edge",
+    "priority": 1000000,
+    "entrypoints": [
+     "web"
+    ],
+    "permanent": "no",
+    "keep_path": 0
+   },
+   {
+    "name": "edge-query",
+    "from": [
+     "q.test"
+    ],
+    "to": "https://new.test/?ref=old",
+    "keep_path": false
+   },
+   {
+    "name": "root-prefix",
+    "from": "r.test",
+    "path_prefix": "/",
+    "to": "https://new.test/r/"
+   }
+  ]
+ ],
+ "invalid": {
+  "bad_name": {
+   "traefik_redirects": [
+    {
+     "name": "Bad_Name",
+     "from": "a.test",
+     "to": "https://new.test"
+    }
+   ],
+   "fragment": "need unique names"
+  },
+  "dup_name": {
+   "traefik_redirects": [
+    {
+     "name": "twice",
+     "from": "a.test",
+     "to": "https://new.test"
+    },
+    {
+     "name": "twice",
+     "from": "b.test",
+     "to": "https://new.test"
+    }
+   ],
+   "fragment": "need unique names"
+  },
+  "host_tick": {
+   "traefik_redirects": [
+    {
+     "name": "tick",
+     "from": "a`b.test",
+     "to": "https://new.test"
+    }
+   ],
+   "fragment": "from must be host names"
+  },
+  "host_space": {
+   "traefik_redirects": [
+    {
+     "name": "space",
+     "from": [
+      "ok.test",
+      "a b.test"
+     ],
+     "to": "https://new.test"
+    }
+   ],
+   "fragment": "from must be host names"
+  },
+  "to_ftp": {
+   "traefik_redirects": [
+    {
+     "name": "ftp",
+     "from": "a.test",
+     "to": "ftp://x.test"
+    }
+   ],
+   "fragment": "to must be an http(s) URL"
+  },
+  "to_dollar": {
+   "traefik_redirects": [
+    {
+     "name": "dollar",
+     "from": "a.test",
+     "to": "https://x.test/$1"
+    }
+   ],
+   "fragment": "to must be an http(s) URL"
+  },
+  "to_nohost": {
+   "traefik_redirects": [
+    {
+     "name": "nohost",
+     "from": "a.test",
+     "to": "https:///x"
+    }
+   ],
+   "fragment": "to must be an http(s) URL"
+  },
+  "to_query_keep": {
+   "traefik_redirects": [
+    {
+     "name": "query",
+     "from": "a.test",
+     "to": "https://x.test/?a=1"
+    }
+   ],
+   "fragment": "to must be an http(s) URL"
+  },
+  "path_query": {
+   "traefik_redirects": [
+    {
+     "name": "pquery",
+     "from": "a.test",
+     "to": "https://new.test",
+     "path": "/a?b"
+    }
+   ],
+   "fragment": "path or path_prefix"
+  },
+  "path_nonascii": {
+   "traefik_redirects": [
+    {
+     "name": "umlaut",
+     "from": "a.test",
+     "to": "https://new.test",
+     "path_prefix": "/über"
+    }
+   ],
+   "fragment": "path or path_prefix"
+  },
+  "both_paths": {
+   "traefik_redirects": [
+    {
+     "name": "both",
+     "from": "a.test",
+     "to": "https://new.test",
+     "path": "/a",
+     "path_prefix": "/b"
+    }
+   ],
+   "fragment": "path or path_prefix"
+  },
+  "path_noslash": {
+   "traefik_redirects": [
+    {
+     "name": "noslash",
+     "from": "a.test",
+     "to": "https://new.test",
+     "path_prefix": "shop"
+    }
+   ],
+   "fragment": "path or path_prefix"
+  },
+  "bad_entrypoint": {
+   "traefik_redirects": [
+    {
+     "name": "nope",
+     "from": "a.test",
+     "to": "https://new.test",
+     "entrypoints": [
+      "nope"
+     ]
+    }
+   ],
+   "fragment": "entrypoints must be"
+  },
+  "bool_y": {
+   "traefik_redirects": [
+    {
+     "name": "booly",
+     "from": "a.test",
+     "to": "https://new.test",
+     "permanent": "y"
+    }
+   ],
+   "fragment": "permanent and keep_path must be true or false"
+  },
+  "prio_zero": {
+   "traefik_redirects": [
+    {
+     "name": "prio",
+     "from": "a.test",
+     "to": "https://new.test",
+     "priority": 0
+    }
+   ],
+   "fragment": "priority must be"
+  },
+  "prio_big": {
+   "traefik_redirects": [
+    {
+     "name": "big",
+     "from": "a.test",
+     "to": "https://new.test",
+     "priority": 1000001
+    }
+   ],
+   "fragment": "priority must be"
+  }
+ },
+ "dynamic_files_invalid": {
+  "dyn_custom": {
+   "traefik_dynamic_files": {
+    "custom-x.yml": {}
+   }
+  },
+  "dyn_redirects": {
+   "traefik_dynamic_files": {
+    "redirects.yml": {}
+   }
+  },
+  "dyn_group": {
+   "traefik_dynamic_files": {
+    "group-redirects.yml": {}
+   }
+  }
+ }
+}

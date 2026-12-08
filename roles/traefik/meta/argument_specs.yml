@@ -214,9 +214,9 @@ argument_specs:
           priority:
             type: int
             default: 10000
-            description: Router priority, above the apps' routers by default.
+            description: Router priority, 1 to 1000000; above the apps' routers by default.
       traefik_dynamic_files:
         type: dict
         description:
-          - File-provider files, name to YAML content. Not redirects.yml, error-pages.yml or
-            custom-* names.
+          - File-provider files, name to YAML content. Not redirects.yml, group-redirects.yml,
+            error-pages.yml or custom-* names.

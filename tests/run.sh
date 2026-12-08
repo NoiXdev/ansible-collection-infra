@@ -160,26 +160,22 @@ docker exec "$host" test ! -e /opt/traefik-invalid \
   || { echo "traefik touched the host before checking its settings" >&2; exit 1; }
 
 echo "== invalid redirect settings must fail"
-for case in bad_name dup_name host_tick host_space to_ftp to_dollar to_nohost to_query_keep both_paths \
-  path_noslash path_query path_nonascii bad_entrypoint bool_y prio_zero dyn_custom dyn_redirects; do
-  case "$case" in
-    bad_name|dup_name) msg="need unique names" ;;
-    host_*) msg="from must be host names" ;;
-    to_*) msg="to must be an http(s) URL" ;;
-    both_paths|path_*) msg="path or path_prefix" ;;
-    bad_entrypoint) msg="entrypoints must be" ;;
-    bool_y) msg="permanent and keep_path must be true or false" ;;
-    prio_zero) msg="priority must be" ;;
-    dyn_*) msg="traefik_dynamic_files cannot" ;;
-  esac
-  if play "$here/traefik_redirects_invalid.yml" -e "test_case=$case" >"$out/traefik-redirects-$case.log" 2>&1; then
+# Case names and message fragments from the list shared with the command's library.
+redirect_cases="$(python3 -c 'import json, sys
+c = json.load(open(sys.argv[1]))
+for k, v in c["invalid"].items(): print(k, v["fragment"], sep="\t")
+for k in c["dynamic_files_invalid"]: print(k, "traefik_dynamic_files cannot", sep="\t")' "$here/traefik_redirects/cases.json")"
+while IFS="$(printf '\t')" read -r case msg; do
+  if play "$here/traefik_redirects_invalid.yml" -e "test_case=$case" </dev/null >"$out/traefik-redirects-$case.log" 2>&1; then
     echo "traefik accepted the redirect settings of case $case" >&2; exit 1
   fi
   grep -qF "$msg" "$out/traefik-redirects-$case.log" \
     || { cat "$out/traefik-redirects-$case.log" >&2; echo "case $case was not refused with: $msg" >&2; exit 1; }
   docker exec "$host" test ! -e /opt/traefik-redirects-invalid \
     || { echo "traefik changed the host before checking the redirect settings (case $case)" >&2; exit 1; }
-done
+done <<EOF
+$redirect_cases
+EOF
 
 echo "== someone's own redirects.yml is refused and left alone"
 docker exec "$host" sh -c 'mkdir -p /opt/traefik-redirects-foreign/dynamic && echo "http: {}" > /opt/traefik-redirects-foreign/dynamic/redirects.yml'

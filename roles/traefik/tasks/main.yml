@@ -70,11 +70,14 @@
 - name: Check the files for the file provider
   ansible.builtin.assert:
     that:
-      - traefik_dynamic_files | list | map('string') | select('match', '^(redirects\.yml\Z|custom-)') | list | length == 0
+      - traefik_dynamic_files | list | map('string') | select('match', traefik_reserved_files_re) | list | length == 0
     fail_msg: >-
-      traefik_dynamic_files cannot contain redirects.yml (traefik_redirects) or
-      custom-* files (hand-written files on the host):
-      {{ traefik_dynamic_files | list | map('string') | select('match', '^(redirects\.yml\Z|custom-)') | join(', ') }}.
+      traefik_dynamic_files cannot contain redirects.yml (traefik_redirects),
+      group-redirects.yml (the traefik-redirects command) or custom-* files
+      (hand-written files on the host):
+      {{ traefik_dynamic_files | list | map('string') | select('match', traefik_reserved_files_re) | join(', ') }}.
+  vars:
+    traefik_reserved_files_re: '^(redirects\.yml\Z|group-redirects\.yml\Z|custom-)'
     quiet: true
 
 - name: Check the redirects
@@ -163,8 +166,10 @@
       ansible.builtin.assert:
         that:
           - item.priority | default(10000) | string is match('^[1-9][0-9]*\Z')
+          - item.priority | default(10000) | int <= 1000000
         fail_msg: >-
-          traefik_redirects {{ item.name }}: priority must be a positive whole number.
+          traefik_redirects {{ item.name }}: priority must be a whole number from 1
+          to 1000000 (higher would outrank Traefik's own ACME challenge router).
         quiet: true
       loop: "{{ traefik_redirects }}"
       loop_control:

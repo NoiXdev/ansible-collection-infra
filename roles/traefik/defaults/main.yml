@@ -114,10 +114,10 @@ traefik_error_pages_routes: []
 #     permanent: false              # default true (301), false is 302
 #     keep_path: false              # default true: append the rest and the query
 #     entrypoints: [websecure]      # default: Traefik's default entrypoints
-#     priority: 20000               # default 10000
+#     priority: 20000               # default 10000, at most 1000000
 traefik_redirects: []
 
 # Extra files for the file provider: {file name: YAML content}. Not
-# redirects.yml, error-pages.yml or custom-* (those belong to the role or to
-# hand-written files).
+# redirects.yml, group-redirects.yml, error-pages.yml or custom-* (those
+# belong to the role, the traefik-redirects command or hand-written files).
 traefik_dynamic_files: {}
