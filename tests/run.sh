@@ -70,6 +70,48 @@ play "$here/converge.yml" >"$out/portainer-mw-on.log" \
 play "$here/verify.yml" >"$out/portainer-mw-on-verify.log" \
   || { cat "$out/portainer-mw-on-verify.log" >&2; echo "the Portainer route did not get its middlewares back" >&2; exit 1; }
 
+echo "== redirects: a hand-written custom-*.yml stays, traefik_redirects come and go"
+docker exec -i "$host" sh -c 'cat > /opt/traefik/dynamic/custom-test.yml' <<'YAML'
+http:
+  routers:
+    custom-test:
+      rule: Host(`handmade.test`)
+      priority: 10000
+      middlewares: [custom-test]
+      service: noop@internal
+  middlewares:
+    custom-test:
+      redirectRegex:
+        regex: "^.*$"
+        replacement: "https://new.test/hand"
+        permanent: true
+YAML
+handmade() {
+  local _
+  for _ in $(seq 30); do
+    [ "$(docker exec "$host" curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Host: handmade.test' http://127.0.0.1/)" \
+      = "301 https://new.test/hand" ] && return 0
+    sleep 1
+  done
+  echo "handmade.test does not answer with the hand-written redirect" >&2; return 1
+}
+handmade
+custom_sum="$(docker exec "$host" sha256sum /opt/traefik/dynamic/custom-test.yml)"
+play "$here/converge.yml" -e '{"traefik_redirects": []}' >"$out/redirects-off.log" \
+  || { cat "$out/redirects-off.log" >&2; exit 1; }
+play "$here/verify.yml" -e test_redirects_absent=true >"$out/redirects-off-verify.log" \
+  || { cat "$out/redirects-off-verify.log" >&2; echo "the redirects stayed after an empty traefik_redirects" >&2; exit 1; }
+[ "$(docker exec "$host" sha256sum /opt/traefik/dynamic/custom-test.yml)" = "$custom_sum" ] \
+  || { echo "traefik changed the hand-written custom-test.yml" >&2; exit 1; }
+handmade
+play "$here/converge.yml" >"$out/redirects-on.log" \
+  || { cat "$out/redirects-on.log" >&2; exit 1; }
+play "$here/verify.yml" >"$out/redirects-on-verify.log" \
+  || { cat "$out/redirects-on-verify.log" >&2; echo "the redirects did not come back" >&2; exit 1; }
+[ "$(docker exec "$host" sha256sum /opt/traefik/dynamic/custom-test.yml)" = "$custom_sum" ] \
+  || { echo "traefik changed the hand-written custom-test.yml" >&2; exit 1; }
+docker exec "$host" rm -f /opt/traefik/dynamic/custom-test.yml
+
 echo "== portainer second server on the same host"
 play "$here/portainer_second.yml" >"$out/portainer-second.log" 2>&1 \
   || { cat "$out/portainer-second.log" >&2; echo "a second Portainer server next to the first failed" >&2; exit 1; }

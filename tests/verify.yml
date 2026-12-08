@@ -2,6 +2,13 @@
 - name: Verify
   hosts: all
   vars_files: [vars.yml]
+  vars:
+    verify_redirect_cases:
+      - { host: old.test, path: "/a/b?x=1", status: 301, location: "https://new.test/a/b?x=1" }
+      - { host: www.old.test, path: /, status: 301, location: "https://new.test/" }
+      - { host: legacy.test, path: "/about.html?q=1", status: 301, location: "https://new.test/about?q=1" }
+      - { host: legacy.test, path: "/shop/item?z=2", status: 302, location: "https://shop.test/" }
+      - { host: dashy.test, path: /old/x, status: 301, location: "https://new.test/dashy/x" }
   tasks:
     - name: Manager answers health checks
       ansible.builtin.uri:
@@ -99,6 +106,68 @@
       delay: 2
       until: verify_redirect.status in [301, 308]
       failed_when: verify_redirect.location | default('') != 'https://nobody.test:18081/x'
+
+    - name: Redirects from traefik_redirects answer
+      ansible.builtin.uri:
+        url: "http://127.0.0.1{{ item.path }}"
+        headers: { Host: "{{ item.host }}" }
+        follow_redirects: none
+        status_code: [200, 301, 302, 307, 308, 404]
+      register: verify_redirects
+      retries: 15
+      delay: 2
+      until: >-
+        verify_redirects.status == item.status
+        and verify_redirects.location | default('') == item.location
+      loop: "{{ verify_redirect_cases }}"
+      loop_control:
+        label: "{{ item.host }}{{ item.path }}"
+      when: not (test_redirects_absent | default(false) | bool)
+
+    - name: Without traefik_redirects the same requests are not redirected
+      ansible.builtin.uri:
+        url: "http://127.0.0.1{{ item.path }}"
+        headers: { Host: "{{ item.host }}" }
+        follow_redirects: none
+        status_code: [200, 301, 302, 307, 308, 404]
+      register: verify_redirects_off
+      retries: 15
+      delay: 2
+      until: verify_redirects_off.status not in [301, 302, 307, 308]
+      loop: "{{ verify_redirect_cases }}"
+      loop_control:
+        label: "{{ item.host }}{{ item.path }}"
+      when: test_redirects_absent | default(false) | bool
+
+    - name: The app behind a redirected path still answers
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        headers: { Host: dashy.test }
+        follow_redirects: none
+      register: verify_dashy_root
+      retries: 15
+      delay: 2
+      until: verify_dashy_root.status == 200
+
+    - name: Look for the redirects file
+      ansible.builtin.stat:
+        path: /opt/traefik/dynamic/redirects.yml
+      register: verify_redirects_stat
+
+    - name: Read the redirects file
+      ansible.builtin.slurp:
+        src: /opt/traefik/dynamic/redirects.yml
+      register: verify_redirects_file
+      when: verify_redirects_stat.stat.exists
+
+    - name: The redirects file is the role's, or gone without redirects
+      ansible.builtin.assert:
+        that: >-
+          (not verify_redirects_stat.stat.exists)
+          if (test_redirects_absent | default(false) | bool)
+          else ((verify_redirects_file.content | b64decode).split('\n') | first
+            == '# Managed by Ansible (traefik_redirects); hand-written redirects go in custom-*.yml')
+        quiet: true
 
     - name: Read the static configuration
       ansible.builtin.slurp:

@@ -34,6 +34,26 @@ traefik_error_pages_routes:
   - name: catchall
     entrypoints: [web, alt]
     page: "404"
+# verify.yml requests each one; run.sh removes them with an empty list.
+traefik_redirects:
+  - name: host
+    from: [old.test, www.old.test]
+    to: https://new.test
+  - name: exact
+    from: legacy.test
+    path: /about.html
+    to: https://new.test/about
+  - name: prefix
+    from: legacy.test
+    path_prefix: /shop
+    to: https://shop.test/
+    permanent: false
+    keep_path: false
+  # A legacy path on a live app: the redirect wins, the rest stays the app's.
+  - name: live
+    from: dashy.test
+    path_prefix: /old
+    to: https://new.test/dashy
 traefik_dynamic_files:
   test.yml:
     http:
