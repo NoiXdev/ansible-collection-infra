@@ -344,6 +344,23 @@
     mode: "0644"
   when: traefik_error_pages_enabled
 
+# No restart: the file provider watches the directory. The check before any
+# change made sure an existing redirects.yml is the role's own.
+- name: Write the redirects
+  ansible.builtin.template:
+    src: redirects.yml.j2
+    dest: "{{ traefik_dir }}/dynamic/redirects.yml"
+    owner: root
+    group: root
+    mode: "0644"
+  when: traefik_redirects | length > 0
+
+- name: Remove the redirects
+  ansible.builtin.file:
+    path: "{{ traefik_dir }}/dynamic/redirects.yml"
+    state: absent
+  when: traefik_redirects | length == 0 and traefik_redirects_stat.stat.exists
+
 - name: Write the static configuration
   ansible.builtin.template:
     src: traefik.yml.j2

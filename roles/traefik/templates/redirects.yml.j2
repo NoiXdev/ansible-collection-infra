@@ -1,0 +1,45 @@
+{{ traefik_redirects_marker }}
+# Rendered from traefik_redirects; changes here are overwritten. Each entry
+# is a router and a redirectRegex middleware named redirect-<name>.
+http:
+  routers:
+{% for r in traefik_redirects %}
+{%   set hosts = [r.from] if r.from is string else r.from %}
+{%   set host_rule = hosts | map('regex_replace', '^(.*)$', 'Host(`\\1`)') | join(' || ') %}
+{%   if r.path is defined %}
+{%     set rule = '(' ~ host_rule ~ ') && Path(`' ~ r.path ~ '`)' %}
+{%   elif r.path_prefix is defined %}
+{%     set rule = '(' ~ host_rule ~ ') && PathPrefix(`' ~ r.path_prefix ~ '`)' %}
+{%   else %}
+{%     set rule = host_rule %}
+{%   endif %}
+    redirect-{{ r.name }}:
+      rule: {{ rule | to_json }}
+      priority: {{ r.priority | default(10000) | int }}
+{%   if r.entrypoints | default([]) | length > 0 %}
+      entryPoints: {{ r.entrypoints | to_json }}
+{%   endif %}
+      middlewares: ["redirect-{{ r.name }}"]
+      service: noop@internal
+{% endfor %}
+  middlewares:
+{% for r in traefik_redirects %}
+{%   if not (r.keep_path | default(true) | bool) %}
+{%     set regex = '^.*$' %}
+{%     set replacement = r.to %}
+{%   elif r.path is defined %}
+{%     set regex = '^https?://[^/]+[^?]*(\\?.*)?$' %}
+{%     set replacement = r.to ~ '${1}' %}
+{%   elif r.path_prefix is defined %}
+{%     set regex = '^https?://[^/]+' ~ (r.path_prefix | regex_escape) ~ '(.*)$' %}
+{%     set replacement = (r.to | regex_replace('/$', '')) ~ '${1}' %}
+{%   else %}
+{%     set regex = '^https?://[^/]+(.*)$' %}
+{%     set replacement = (r.to | regex_replace('/$', '')) ~ '${1}' %}
+{%   endif %}
+    redirect-{{ r.name }}:
+      redirectRegex:
+        regex: {{ regex | to_json }}
+        replacement: {{ replacement | to_json }}
+        permanent: {{ r.permanent | default(true) | bool | to_json }}
+{% endfor %}
