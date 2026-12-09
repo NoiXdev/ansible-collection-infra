@@ -94,9 +94,14 @@ converge() {
   play "$@" || {
     cat "$out/converge.log" >&2
     # Why Backrest did not get as far (it fetches restic itself at its start).
-    h journalctl -u backrest --no-pager -n 200 >"$out/backrest-journal.txt" 2>&1 || true
+    # The whole journal: a crash loop pushes the first start, the one that
+    # tells why, out of any tail.
+    h journalctl -u backrest --no-pager >"$out/backrest-journal.txt" 2>&1 || true
     echo "---- the last lines of journalctl -u backrest (all: $out/backrest-journal.txt)" >&2
     tail -40 "$out/backrest-journal.txt" >&2
+    echo "---- the lines before Backrest's first fatal error" >&2
+    awk '/FATAL/ { for (i = NR - 30; i < NR; i++) if (i > 0) print seen[i % 30]; print; exit } { seen[NR % 30] = $0 }' \
+      "$out/backrest-journal.txt" >&2
     # Backrest runs restic init only when "restic cat config" failed, and it
     # logs only init's error: the check it starts with, run as it runs it.
     echo "---- restic cat config and the repository's locks, as Backrest runs them" >&2
@@ -105,14 +110,33 @@ import json, os, subprocess
 repo = json.load(open("/etc/backrest/config.json"))["repos"][0]
 env = dict(os.environ, RESTIC_PASSWORD=repo.get("password", ""), XDG_CACHE_HOME="/var/cache/backrest")
 env.update(item.partition("=")[::2] for item in repo.get("env", []))
-for args in (["cat", "config"], ["list", "locks", "--no-lock"]):
+def restic(*args):
     try:
         p = subprocess.run(["/var/lib/backrest/restic", "-r", repo["uri"], *args, "-o", "sftp.args=-oBatchMode=yes"],
                            env=env, capture_output=True, text=True, timeout=120)
         print("restic", *args, "-> exit", p.returncode, "| stdout:", p.stdout.strip()[-300:], "| stderr:", p.stderr.strip()[-1500:])
+        return p.stdout if p.returncode == 0 else ""
     except Exception as e:
         print("restic", *args, "-> could not run:", e)
+        return ""
+restic("cat", "config")
+# Who holds each lock: exclusive or not, which host and process, and whether
+# that process still runs here (restic ignores no lock of a live process).
+for lock_id in restic("list", "locks", "--no-lock").split():
+    try:
+        lock = json.loads(restic("cat", "lock", lock_id, "--no-lock") or "{}")
+    except ValueError:
+        continue
+    pid = lock.get("pid")
+    try:
+        here = open("/proc/%d/cmdline" % pid, "rb").read().replace(b"\0", b" ").decode(errors="replace")
+    except (OSError, TypeError):
+        here = None
+    print("lock", lock_id[:8], "exclusive", lock.get("exclusive", False), "host", lock.get("hostname"),
+          "pid", pid, "time", lock.get("time"), "process here:", here if here is not None else "none")
 ' >"$out/backrest-restic-check.txt" 2>&1 || true
+    echo "---- restic processes on the host" >&2
+    h ps -eo pid,ppid,lstart,args 2>&1 | grep -E '[r]estic|PID' >&2 || true
     cat "$out/backrest-restic-check.txt" >&2
     fail "converge failed"
   }
