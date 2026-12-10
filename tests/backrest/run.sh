@@ -325,7 +325,44 @@ reports_settled_to() {
 }
 
 # Starts Backrest's plan and reports whether the RPC answered with a 2xx.
-backup() { api Backup "{\"value\":\"$plan_id\"}" >/dev/null; }
+# The RPC answers once the backup has ended, but Backrest runs the plan's
+# retention (a restic forget) only after that, when the backup made a
+# snapshot. A snapshot listing through the API in that moment holds a restic
+# lock, the forget then fails at once and Backrest sends an error report of
+# its own. So backup waits for that forget, and keeps the RPC's status;
+# backup_rpc is the RPC alone, for timing it.
+backup_rpc() { api Backup "{\"value\":\"$plan_id\"}" >/dev/null; }
+backup() {
+  local rc=0 status
+  backup_rpc || rc=$?
+  status="$(api_status)"
+  wait_forget
+  printf '%s\n' "$status" >"$out/api.status"
+  return "$rc"
+}
+# wait_forget: waits until the forget that follows the newest backup has
+# ended. There is none when that backup made no snapshot or the plan keeps
+# every snapshot.
+wait_forget() {
+  local _ state=
+  case "$(cfg '.plans[0].retention // {} | keys | join(" ")')" in "" | *policyKeepAll*) return 0 ;; esac
+  for _ in $(seq 1 120); do
+    state="$(api_read GetOperations '{"selector":{},"lastN":"200"}' | python3 -c '
+import json, sys
+ops = json.load(sys.stdin).get("operations", [])
+backups = [o for o in ops if "operationBackup" in o]
+if not backups or not backups[-1].get("snapshotId"):
+    print("none")
+    sys.exit()
+flow = backups[-1].get("flowId")
+forgets = [o for o in ops if "operationForget" in o and o.get("flowId") == flow]
+running = ("STATUS_PENDING", "STATUS_INPROGRESS")
+print("ended" if forgets and all(o.get("status") not in running for o in forgets) else "waiting")')" || state="unreadable"
+    case "$state" in none | ended) return 0 ;; esac
+    sleep 1
+  done
+  fail "the forget after the backup did not end within 120 seconds ($state)"
+}
 # run_backup: a backup whose result is read from the operations; the RPC
 # answers 200 for a good backup and 500 for a failed one, and nothing else.
 run_backup() {
@@ -548,9 +585,10 @@ test_contract() {
   echo "== contract: the backup RPC"
   hooks "$sleep_hook" ""
   start=$SECONDS
-  backup || fail "the backup failed: $(api_status)"
+  backup_rpc || fail "the backup failed: $(api_status)"
   elapsed=$((SECONDS - start))
   backup_rpc_status="$(api_status)"
+  wait_forget
   status="$(last_status)"
   count="$(snapshot_count)"
   if [ "$status" != STATUS_SUCCESS ] || [ "$count" != 1 ]; then fail "the first backup: status $status, $count snapshots"; fi
@@ -1126,7 +1164,7 @@ finish_fails() {
 }
 
 test_reports() {
-  local type notify=/etc/backrest/notify.curl notify_success=/etc/backrest/notify-success.curl
+  local type got notify=/etc/backrest/notify.curl notify_success=/etc/backrest/notify-success.curl
   local finish=/usr/local/sbin/backrest-finish body before status n
   echo "== reports (ubuntu $1)"
   command -v jq >/dev/null || fail "jq is missing on this machine"
@@ -1189,7 +1227,8 @@ with open(sys.argv[1] + "/reports-apps.json", "w", encoding="utf-8") as f:
   in_snapshot "$dump_dir/shop.dump"
   [ "$(h stat -c %Y "$data_dir/last-success")" = "$before" ] || fail "last-success moved although a path is missing"
   h grep -qF 'shop: /srv/shop is missing or empty' "$data_dir/prepare-failures" || fail "the missing path is not recorded"
-  [ "$(reports_settled_to partial)" = 1 ] || fail "a missing path did not send exactly one report (status $status)"
+  got="$(reports_settled_to partial)"
+  [ "$got" = 1 ] || fail "a missing path did not send exactly one report (status $status, $got received: $(reports))"
 
   # The URL is a secret.
   ! h grep -qF "$capture_url" "$finish" || fail "the notify URL is in the finish script"
