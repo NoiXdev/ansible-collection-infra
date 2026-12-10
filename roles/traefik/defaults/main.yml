@@ -18,8 +18,10 @@ traefik_address: 172.31.255.254
 # IPv6 clients like IPv4 ones and Traefik sees their real addresses, not the
 # network's gateway. Empty: IPv4 only, unless the Docker daemon makes every
 # network dual stack (daemon.json default-network-opts): then use auto, which
-# takes the network as Docker made it. An existing network is not converted;
-# the role stops and says how (see the traefik guide).
+# takes the network as Docker made it. Keep a subnet you set: switching it to
+# auto changes the compose file, and Compose recreates the network. An
+# existing network is not converted; the role stops and says how (see the
+# traefik guide).
 traefik_network_ipv6_subnet: ""
 
 # - name: entrypoint name

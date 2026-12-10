@@ -38,7 +38,7 @@ crowdsec_traefik_container: traefik-traefik-1
 # through Docker's userland proxy (loopback ones, for example) come from the
 # network's gateway. Defaults to the traefik role's subnets, read from the
 # inventory when set there. traefik_network_ipv6_subnet: auto names no subnet
-# (Docker picks it): set this list yourself to cover it.
+# (Docker picks it): set this list to both subnets, the IPv4 one included.
 crowdsec_traefik_networks: >-
   {{ [traefik_network_subnet | default('172.31.255.0/24', true)]
      + ([traefik_network_ipv6_subnet]

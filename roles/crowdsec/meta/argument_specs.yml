@@ -74,7 +74,8 @@ argument_specs:
           Docker's userland proxy. Default: traefik_network_subnet (or
           172.31.255.0/24) and traefik_network_ipv6_subnet when it is a
           subnet. With traefik_network_ipv6_subnet auto Docker picks the IPv6
-          subnet, which the default cannot know: set this list to cover it.
+          subnet, which the default cannot know: set this list to both
+          subnets, the IPv4 one included.
       crowdsec_http_login_failures:
         type: list
         elements: dict

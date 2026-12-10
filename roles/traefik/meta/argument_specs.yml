@@ -53,7 +53,10 @@ argument_specs:
           decides and the role accepts the network as it is, IPv4 only or
           dual stack with Docker's subnet, and reports which; the compose
           file is the one for empty, so switching from empty to auto
-          recreates nothing. With empty or a subnet the role does not
+          recreates nothing; real IPv6 client addresses still need Docker 27
+          or later with ip6tables on, which auto does not check. Keep a
+          subnet you set yourself: switching it to auto changes the compose
+          file, and Compose recreates the network. With empty or a subnet the role does not
           convert an existing network: it stops, before any change, when
           the network's IPv6 setting differs, and names the steps (stop the
           attached projects, remove the network, rerun).
