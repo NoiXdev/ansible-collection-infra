@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.0 — 2026-12-10
+
 - `garage` (new): Garage, an S3-compatible object store, as a single node behind Traefik.
   `garage_version` (`v2.6.0`, v2.5.0 or newer within v2), `garage_image` (`dxflrs/garage`),
   `garage_dir` (`/opt/garage`), `garage_data_dir` (`/srv/garage/data`), `garage_meta_dir`
