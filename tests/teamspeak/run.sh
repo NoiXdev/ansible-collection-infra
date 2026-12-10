@@ -48,6 +48,14 @@ apikey1="$(sed -n 's/^teamspeak_query_api_key: *//p' "$here/vars.yml")"
 # default.
 previous_ts3=3.13.8
 previous_ts6=6.0.0-beta13.1
+current_ts6=6.0.0-beta14
+# Every TS6 beta before the default carries a license that has ended, and such
+# a server exits at its start ("The default license has expired"). While that
+# holds (1), the test host gets the default's image under the previous tag:
+# the update between the two tags (records, snapshot, rollback, downgrade)
+# runs as with two versions, only the server's own migration between two
+# betas is not seen. Set 0 when the previous beta still starts.
+previous_ts6_from_current=1
 
 cleanup() { [ "${KEEP:-0}" = 1 ] || docker rm -f -v "$host" >/dev/null 2>&1 || true; }
 # shellcheck source=/dev/null
@@ -110,6 +118,10 @@ start_host() {
   hx rm -f /usr/sbin/policy-rc.d
   play "$here/prepare.yml" >"$out/prepare.log" 2>&1 || { cat "$out/prepare.log" >&2; fail "prepare failed"; }
   docker cp "$here/client.py" "$host:/root/client.py" >/dev/null
+  if [ "$previous_ts6_from_current" = 1 ]; then
+    hx docker pull -q "$(image_of ts6):$current_ts6" >/dev/null || fail "could not pull TS6 $current_ts6"
+    hx docker tag "$(image_of ts6):$current_ts6" "$(image_of ts6):$previous_ts6"
+  fi
 }
 
 # query_port EDITION: the host port of the plaintext query the role speaks.
@@ -388,7 +400,7 @@ test_update() {
     if [ "$ed" = ts3 ]; then
       other=ts6 prev="$previous_ts3" cur=3.13.9 newer=3.13.99 db=ts3server.sqlitedb
     else
-      other=ts3 prev="$previous_ts6" cur=6.0.0-beta14 newer=6.0.0-beta99 db=tsserver.sqlitedb
+      other=ts3 prev="$previous_ts6" cur="$current_ts6" newer=6.0.0-beta99 db=tsserver.sqlitedb
     fi
     converge "$ed-up-install" -e teamspeak_edition=$ed -e teamspeak_version="$prev"
     client "$ed" "$(secret_of "$ed")" channelcreate keep-me >/dev/null || fail "$ed: channelcreate keep-me failed"
@@ -549,7 +561,7 @@ test_import() {
     if [ "$ed" = ts3 ]; then
       other=ts6 db=ts3server.sqlitedb odb=tsserver.sqlitedb cur=3.13.9
     else
-      other=ts3 db=tsserver.sqlitedb odb=ts3server.sqlitedb cur=6.0.0-beta14
+      other=ts3 db=tsserver.sqlitedb odb=ts3server.sqlitedb cur="$current_ts6"
     fi
 
     # Installation A with a channel and a file in it (placed in the
