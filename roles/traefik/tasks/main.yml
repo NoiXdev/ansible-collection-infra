@@ -204,9 +204,13 @@
 # IPv6 on the shared network: Docker then forwards IPv6 clients with
 # ip6tables (DNAT) instead of its userland proxy, so Traefik sees their real
 # addresses, not the network's gateway. Python's ipaddress validates the
-# subnet and gives the form Docker reports it in.
+# subnet and gives the form Docker reports it in. auto asks nothing of
+# Docker (it decides), so there is nothing to check; any other spelling of it
+# is refused here like any value that is not a subnet.
 - name: Check the IPv6 subnet of the Traefik network
-  when: traefik_network_ipv6_subnet | default('', true) | length > 0
+  when:
+    - traefik_network_ipv6_subnet | default('', true) | length > 0
+    - traefik_network_ipv6_subnet != 'auto'
   block:
     - name: Read the IPv6 subnet
       ansible.builtin.command:
@@ -264,12 +268,15 @@
         quiet: true
 
 # The compose file gets the subnet in the form Docker reports it in, so the
-# comparison below holds for any spelling of the same network.
+# comparison below holds for any spelling of the same network. auto names
+# none: its compose file is the one for "", byte for byte, so switching
+# between them leaves Compose's hash of the network as it is.
 - name: Remember the IPv6 subnet in its canonical form
   ansible.builtin.set_fact:
     traefik_ipv6_subnet: >-
       {{ traefik_ipv6_subnet_read.stdout | trim | lower
-         if traefik_network_ipv6_subnet | default('', true) | length > 0 else '' }}
+         if traefik_network_ipv6_subnet | default('', true) | length > 0
+            and traefik_network_ipv6_subnet != 'auto' else '' }}
 
 # Compose cannot change a network that other projects' containers use, and
 # the role must not stop containers it does not own.
@@ -293,7 +300,7 @@
       {{ traefik_network_ipv6_wanted | join(', ') if traefik_network_ipv6_wanted else 'none' }}.
       Take down the compose projects attached to it ('docker compose down';
       volumes stay), remove it with 'docker network rm {{ traefik_network }}'
-      if it still exists, rerun this role, then bring the projects up again.
+      if it still exists, rerun this role, then bring the projects up again.{{ traefik_network_auto_hint }}
     quiet: true
   vars:
     traefik_network_current: "{{ (traefik_network_inspect.stdout | from_json)[0] }}"
@@ -302,7 +309,14 @@
          | select('search', ':') | map('lower') | list }}
     traefik_network_ipv6_wanted: >-
       {{ [traefik_ipv6_subnet] if traefik_ipv6_subnet | length > 0 else [] }}
-  when: traefik_network_inspect.rc == 0
+    # A dual-stack network no setting asked for is what a daemon that gives
+    # every network IPv6 makes.
+    traefik_network_auto_hint: >-
+      {{ ' If Docker gives every network IPv6 by default (daemon.json default-network-opts), set traefik_network_ipv6_subnet: auto.'
+         if traefik_network_current.EnableIPv6 | bool and traefik_network_ipv6_wanted | length == 0 else '' }}
+  when:
+    - traefik_network_inspect.rc == 0
+    - traefik_network_ipv6_subnet != 'auto'
 
 # redirects.yml belongs to traefik_redirects; someone's own file of that
 # name would be overwritten or removed, so stop before any change.
@@ -433,3 +447,29 @@
     state: present
     pull: missing
     remove_orphans: true
+
+# With auto the network is whatever Docker made: say what that is, after
+# Compose, so a first run shows the network it created.
+- name: Read the Traefik network Docker made
+  ansible.builtin.command:
+    argv: [docker, network, inspect, "{{ traefik_network }}"]
+  register: traefik_network_made
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: traefik_network_ipv6_subnet == 'auto'
+
+- name: Report the IPv6 of the Traefik network
+  ansible.builtin.debug:
+    msg: >-
+      {{ traefik_network }}:
+      {{ ('dual stack, ' ~ (traefik_network_made_ipv6 | join(', ')) ~ ' (from Docker)')
+         if traefik_network_made_current.EnableIPv6 | default(false) | bool
+         else ('IPv4 only' if traefik_network_made.rc == 0 else 'not created yet') }}
+  vars:
+    traefik_network_made_current: "{{ (traefik_network_made.stdout | from_json)[0] if traefik_network_made.rc == 0 else {} }}"
+    traefik_network_made_ipv6: >-
+      {{ (traefik_network_made_current.IPAM.Config | default([], true)) | map(attribute='Subnet')
+         | select('search', ':') | map('lower') | list }}
+  changed_when: false
+  when: traefik_network_ipv6_subnet == 'auto'

@@ -43,15 +43,20 @@ argument_specs:
       traefik_network_ipv6_subnet:
         type: str
         description: >-
-          IPv6 subnet of the shared network (CIDR, such as the ULA
-          fd00:172:31:255::/64). Set, the network is dual stack, so Docker
+          IPv6 of the shared network. A subnet (CIDR, such as the ULA
+          fd00:172:31:255::/64): the network is dual stack with it, so Docker
           forwards IPv6 clients with ip6tables and Traefik sees their real
           addresses instead of the network's gateway; needs Docker 27 or
-          later with ip6tables on. Empty (default) keeps the network IPv4
-          only. The role does not convert an existing network: it stops,
-          before any change, when the network's IPv6 setting differs, and
-          names the steps (stop the attached projects, remove the network,
-          rerun).
+          later with ip6tables on. Empty (default): IPv4 only, unless the
+          Docker daemon makes every new network dual stack (daemon.json
+          default-network-opts); then use auto. auto (lower case): Docker
+          decides and the role accepts the network as it is, IPv4 only or
+          dual stack with Docker's subnet, and reports which; the compose
+          file is the one for empty, so switching from empty to auto
+          recreates nothing. With empty or a subnet the role does not
+          convert an existing network: it stops, before any change, when
+          the network's IPv6 setting differs, and names the steps (stop the
+          attached projects, remove the network, rerun).
       traefik_entrypoints:
         type: list
         elements: dict

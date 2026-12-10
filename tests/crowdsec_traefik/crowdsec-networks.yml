@@ -1,0 +1,22 @@
+---
+# The crowdsec role's default crowdsec_traefik_networks, without a host:
+# traefik_network_ipv6_subnet: auto (Docker picks the subnet) adds no entry,
+# a subnet is still added. Run with the extra vars traefik_network_ipv6_subnet
+# and want (the expected list).
+- name: CrowdSec's default Traefik networks
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Read the crowdsec role's defaults
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../roles/crowdsec/defaults/main.yml"
+
+    - name: Compare crowdsec_traefik_networks
+      ansible.builtin.assert:
+        that: crowdsec_traefik_networks == want
+        fail_msg: >-
+          crowdsec_traefik_networks is {{ crowdsec_traefik_networks | to_json }}
+          for traefik_network_ipv6_subnet '{{ traefik_network_ipv6_subnet }}',
+          not {{ want | to_json }}.
+        quiet: true

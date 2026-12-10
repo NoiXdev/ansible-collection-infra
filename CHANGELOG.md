@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `traefik`: `traefik_network_ipv6_subnet: auto` takes the shared network as Docker made it. A
+  Docker daemon that gives every new network IPv6 (`default-network-opts` in `daemon.json`, as
+  `docker_daemon_extra` can set) made the network dual stack even with an empty setting, and every
+  later run stopped at the IPv6 check; pinning the subnet Docker chose changed the compose file,
+  so Compose tried to recreate the network and left Traefik stopped while another project was
+  attached. With `auto` the compose file is the one for an empty value, byte for byte, so switching
+  from empty to `auto` recreates and stops nothing; the IPv6 checks are skipped and the run reports
+  what the network has (IPv4 only, or dual stack with Docker's subnet). `auto` is matched in lower
+  case only; other spellings are refused like any value that is not a subnet. Empty and a subnet
+  behave as before; the refusal of a dual-stack network under an empty setting now names `auto`.
+- `crowdsec`: the default `crowdsec_traefik_networks` no longer takes
+  `traefik_network_ipv6_subnet: auto` for a network. Docker's subnet is not known in advance, so
+  the default holds the IPv4 subnet only; set `crowdsec_traefik_networks` to cover the IPv6 one.
+
 ## 0.11.0 — 2026-12-10
 
 - `garage` (new): Garage, an S3-compatible object store, as a single node behind Traefik.

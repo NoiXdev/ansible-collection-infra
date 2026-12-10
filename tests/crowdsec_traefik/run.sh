@@ -5,6 +5,10 @@
 # documentation addresses, which no allowlist covers:
 #   refusals  bad settings fail before the role changes the host (the
 #             crowdsec role also on a host without Docker).
+#   ipv6_auto traefik_network_ipv6_subnet: auto takes an existing network as
+#             Docker made it (IPv4 only, dual stack, dual stack by the
+#             daemon's default) while another project uses it: nothing
+#             recreated, the same compose file as "".
 #   ban       the Traefik network is dual stack and Traefik logs the clients'
 #             real addresses, IPv4 and IPv6; repeated failed Portainer logins
 #             get the client banned at the firewall (IPv4 per address, IPv6
@@ -21,7 +25,7 @@
 #
 # CROWDSEC_TRAEFIK_UBUNTU selects the release (default 24.04);
 # NOIXDEV_INFRA_CROWDSEC_TRAEFIK_TESTS the scenario groups (default all of
-# "refusals ban login_limit").
+# "refusals ipv6_auto ban login_limit").
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -211,6 +215,18 @@ wait_blocked() {
 
 test_refusals() {
   echo "== refusals: bad settings fail before any change"
+  # The crowdsec default never takes auto for a network (no host needed).
+  local subnet want
+  for subnet in auto "" fd00:1::/64; do
+    case "$subnet" in
+      fd00:1::/64) want='["172.31.255.0/24", "fd00:1::/64"]' ;;
+      *) want='["172.31.255.0/24"]' ;;
+    esac
+    ansible-playbook "$here/crowdsec-networks.yml" -e "{\"traefik_network_ipv6_subnet\": \"$subnet\", \"want\": $want}" \
+      >"$out/crowdsec-networks.log" 2>&1 \
+      || { cat "$out/crowdsec-networks.log" >&2; fail "crowdsec_traefik_networks is wrong for traefik_network_ipv6_subnet '$subnet'"; }
+  done
+  echo "   crowdsec_traefik_networks: auto adds nothing, a subnet is added"
   start_host
   refused crowdsec-no-docker "crowdsec_traefik needs Docker" crowdsec.yml /etc/crowdsec
   play "$here/docker.yml" >"$out/docker.log" 2>&1 || { cat "$out/docker.log" >&2; fail "docker failed"; }
@@ -247,15 +263,23 @@ test_refusals() {
     -e traefik_network_ipv6_subnet=fd00::/129
   refused traefik-v6-ipv4 "traefik_network_ipv6_subnet" traefik.yml /opt/traefik \
     -e traefik_network_ipv6_subnet=172.31.0.0/24
+  # auto is matched exactly: another spelling is a typo, not auto.
+  refused traefik-v6-auto-case "traefik_network_ipv6_subnet" traefik.yml /opt/traefik \
+    -e traefik_network_ipv6_subnet=Auto
   # An IPv4-only network of the name, as a host built before IPv6 has it.
   hx docker network create proxy >/dev/null
   refused traefik-v6-existing "docker network rm proxy" traefik.yml /opt/traefik
+  ! grep -qF "traefik_network_ipv6_subnet: auto" <<<"$(fatal_msg "$out/traefik-v6-existing.log")" \
+    || fail "traefik-v6-existing: the refusal names auto, which only helps a dual-stack network"
   [ "$(hx docker network inspect -f '{{.EnableIPv6}}' proxy)" = false ] || fail "the refusal changed the network proxy"
   hx docker network rm proxy >/dev/null
-  # And the other way: a dual-stack network the settings no longer want.
+  # And the other way: a dual-stack network the settings no longer want; the
+  # refusal names auto for a Docker that makes every network dual stack.
   hx docker network create --ipv6 --subnet fd00:1::/64 proxy >/dev/null
   refused traefik-v6-dropped "docker network rm proxy" traefik.yml /opt/traefik \
     -e traefik_network_ipv6_subnet=
+  grep -qF "traefik_network_ipv6_subnet: auto" <<<"$(fatal_msg "$out/traefik-v6-dropped.log")" \
+    || { cat "$out/traefik-v6-dropped.log" >&2; fail "traefik-v6-dropped: the refusal does not name traefik_network_ipv6_subnet: auto"; }
   hx docker network rm proxy >/dev/null
 
   # Each case breaks one check only; "why" is in the assertion or error that
@@ -276,6 +300,123 @@ test_refusals() {
     grep -qF -- "$why" "$out/portainer-login-$case.log" \
       || { cat "$out/portainer-login-$case.log" >&2; fail "portainer-login-$case: refused by another check than: $why"; }
   done
+}
+
+# traefik_twice NAME [ansible args]: traefik.yml, which must pass, and again,
+# which must change nothing; the first run's output goes to $out/NAME.log.
+traefik_twice() {
+  local name="$1"
+  shift
+  play "$here/traefik.yml" "$@" >"$out/$name.log" 2>&1 || { cat "$out/$name.log" >&2; fail "$name: traefik.yml failed"; }
+  play "$here/traefik.yml" "$@" >"$out/$name-again.log" 2>&1 || { cat "$out/$name-again.log" >&2; fail "$name: traefik.yml failed the second time"; }
+  unchanged "$name-again"
+}
+# unchanged NAME: the run logged in $out/NAME.log changed nothing.
+unchanged() {
+  grep -Eq 'changed=0 +unreachable=0 +failed=0' "$out/$1.log" || { cat "$out/$1.log" >&2; fail "$1 changed something"; }
+}
+proxy() { hx docker network inspect -f "$1" proxy; }
+# A container of another compose project on the network, which keeps Compose
+# from removing it.
+start_other() {
+  hx docker run -d --name other-app --label com.docker.compose.project=other --network proxy \
+    busybox:1.37 sleep infinity >/dev/null
+}
+# still_up NAME: the network is the one from before (ID), the other project's
+# container is still on it and Traefik runs on it.
+still_up() {
+  local name="$1" id="$2"
+  [ "$(proxy '{{.Id}}')" = "$id" ] || fail "$name: the network proxy was recreated"
+  grep -qw other-app <<<"$(proxy '{{range .Containers}}{{.Name}} {{end}}')" \
+    || fail "$name: the other project's container is no longer on the network proxy"
+  grep -qw traefik-traefik-1 <<<"$(proxy '{{range .Containers}}{{.Name}} {{end}}')" \
+    || fail "$name: Traefik is not on the network proxy"
+  [ "$(hx docker inspect -f '{{.State.Running}}' traefik-traefik-1)" = true ] || fail "$name: Traefik is not running"
+}
+# reported NAME TEXT: the first run reported TEXT about the network.
+reported() {
+  grep -qF -- "\"msg\": \"$2\"" "$out/$1.log" || { cat "$out/$1.log" >&2; fail "$1: the run did not report: $2"; }
+}
+reset_proxy() {
+  hx docker rm -f other-app >/dev/null 2>&1 || true
+  hx docker compose --project-directory /opt/traefik -p traefik down >/dev/null 2>&1 || true
+  hx docker network rm proxy >/dev/null 2>&1 || true
+}
+# docker_v6_vars FILE: docker_daemon_extra that makes every new bridge network
+# dual stack, next to the cache's mirror settings (one variable holds both).
+docker_v6_vars() {
+  local cache=()
+  noix_cache_array cache noix_cache_play_args
+  if [ "${#cache[@]}" -eq 2 ]; then cat "${cache[1]#@}"; else echo "docker_daemon_extra:"; fi >"$1"
+  echo '  default-network-opts: {bridge: {com.docker.network.enable_ipv6: "true"}}' >>"$1"
+}
+
+test_ipv6_auto() {
+  echo "== ipv6_auto: traefik_network_ipv6_subnet auto takes the network as Docker made it"
+  start_host
+  play "$here/docker.yml" >"$out/docker.log" 2>&1 || { cat "$out/docker.log" >&2; fail "docker failed"; }
+  local id
+
+  # An IPv4-only network another project uses.
+  hx docker network create --subnet 172.31.255.0/24 --ip-range 172.31.255.0/25 proxy >/dev/null
+  start_other
+  id="$(proxy '{{.Id}}')"
+  traefik_twice traefik-v6-auto-v4 -e traefik_network_ipv6_subnet=auto
+  still_up traefik-v6-auto-v4 "$id"
+  [ "$(proxy '{{.EnableIPv6}}')" = false ] || fail "traefik-v6-auto-v4: the network proxy got IPv6"
+  reported traefik-v6-auto-v4 "proxy: IPv4 only"
+  # auto writes the compose file "" writes: switching changes nothing.
+  hx cat /opt/traefik/compose.yaml >"$out/compose-auto.yaml"
+  play "$here/traefik.yml" -e traefik_network_ipv6_subnet= >"$out/traefik-v6-auto-to-empty.log" 2>&1 \
+    || { cat "$out/traefik-v6-auto-to-empty.log" >&2; fail "traefik-v6-auto-to-empty: traefik.yml failed"; }
+  unchanged traefik-v6-auto-to-empty
+  hx cat /opt/traefik/compose.yaml >"$out/compose-empty.yaml"
+  cmp -s "$out/compose-auto.yaml" "$out/compose-empty.yaml" || fail "the compose files for auto and \"\" differ"
+  echo "   traefik-v6-auto-v4: IPv4-only network kept, same compose file as \"\""
+  reset_proxy
+
+  # A dual-stack network with a subnet the settings do not name.
+  hx docker network create --subnet 172.31.255.0/24 --ip-range 172.31.255.0/25 --ipv6 --subnet fd00:2::/64 proxy >/dev/null
+  start_other
+  id="$(proxy '{{.Id}}')"
+  traefik_twice traefik-v6-auto-dual -e traefik_network_ipv6_subnet=auto
+  still_up traefik-v6-auto-dual "$id"
+  [ "$(proxy '{{range .IPAM.Config}}{{.Subnet}} {{end}}')" = "172.31.255.0/24 fd00:2::/64 " ] \
+    || fail "traefik-v6-auto-dual: the subnets of the network proxy changed"
+  reported traefik-v6-auto-dual "proxy: dual stack, fd00:2::/64 (from Docker)"
+  echo "   traefik-v6-auto-dual: dual-stack network kept with fd00:2::/64"
+  reset_proxy
+
+  # The case auto is for: Docker makes every new network dual stack. "" lets
+  # Compose create it, then refuses it, naming auto; auto then takes it as it
+  # is, without touching the compose file or the network.
+  docker_v6_vars "$out/docker-v6.yml"
+  play "$here/docker.yml" -e "@$out/docker-v6.yml" >"$out/docker-v6.log" 2>&1 \
+    || { cat "$out/docker-v6.log" >&2; fail "docker with IPv6 for every network failed"; }
+  play "$here/traefik.yml" -e traefik_network_ipv6_subnet= >"$out/traefik-v6-daemon-first.log" 2>&1 \
+    || { cat "$out/traefik-v6-daemon-first.log" >&2; fail "traefik-v6-daemon: the first run failed"; }
+  [ "$(proxy '{{.EnableIPv6}}')" = true ] || fail "traefik-v6-daemon: Docker did not make the network proxy dual stack"
+  local subnet hash
+  subnet="$(proxy '{{range .IPAM.Config}}{{.Subnet}} {{end}}' | tr ' ' '\n' | grep : | head -n 1)"
+  [ -n "$subnet" ] || fail "traefik-v6-daemon: the network proxy has no IPv6 subnet"
+  if play "$here/traefik.yml" -e traefik_network_ipv6_subnet= >"$out/traefik-v6-daemon-empty.log" 2>&1; then
+    fail "traefik-v6-daemon: the second run with \"\" took the dual-stack network"
+  fi
+  grep -qF "traefik_network_ipv6_subnet: auto" <<<"$(fatal_msg "$out/traefik-v6-daemon-empty.log")" \
+    || { cat "$out/traefik-v6-daemon-empty.log" >&2; fail "traefik-v6-daemon: the refusal does not name traefik_network_ipv6_subnet: auto"; }
+  start_other
+  id="$(proxy '{{.Id}}')"
+  hash="$(proxy '{{index .Labels "com.docker.compose.config-hash"}}')"
+  hx cat /opt/traefik/compose.yaml >"$out/compose-daemon-empty.yaml"
+  traefik_twice traefik-v6-auto-daemon -e traefik_network_ipv6_subnet=auto
+  unchanged traefik-v6-auto-daemon
+  still_up traefik-v6-auto-daemon "$id"
+  [ "$(proxy '{{index .Labels "com.docker.compose.config-hash"}}')" = "$hash" ] \
+    || fail "traefik-v6-auto-daemon: the network's compose config hash changed"
+  hx cat /opt/traefik/compose.yaml | cmp -s - "$out/compose-daemon-empty.yaml" \
+    || fail "traefik-v6-auto-daemon: auto changed the compose file"
+  reported traefik-v6-auto-daemon "proxy: dual stack, $subnet (from Docker)"
+  echo "   traefik-v6-auto-daemon: Docker's $subnet taken, nothing recreated"
 }
 
 test_ban() {
@@ -456,11 +597,11 @@ test_login_limit() {
 }
 
 # All groups by default; NOIXDEV_INFRA_CROWDSEC_TRAEFIK_TESTS="ban" runs only it.
-scenarios="${NOIXDEV_INFRA_CROWDSEC_TRAEFIK_TESTS:-refusals ban login_limit}"
+scenarios="${NOIXDEV_INFRA_CROWDSEC_TRAEFIK_TESTS:-refusals ipv6_auto ban login_limit}"
 for s in $scenarios; do
   case "$s" in
-    refusals | ban | login_limit) "test_$s" ;;
-    *) fail "unknown scenario group $s (refusals ban login_limit)" ;;
+    refusals | ipv6_auto | ban | login_limit) "test_$s" ;;
+    *) fail "unknown scenario group $s (refusals ipv6_auto ban login_limit)" ;;
   esac
 done
 echo "== all crowdsec_traefik tests passed on ubuntu $ubuntu"

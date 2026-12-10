@@ -41,7 +41,7 @@
         fail_msg: >-
           '{{ item }}' in crowdsec_traefik_networks is not an IP address or CIDR
           (by default it holds traefik_network_subnet and
-          traefik_network_ipv6_subnet).
+          traefik_network_ipv6_subnet unless that is auto).
         quiet: true
       loop: "{{ crowdsec_traefik_networks }}"
 
