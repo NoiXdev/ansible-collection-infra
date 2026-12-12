@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.1 — 2026-12-12
+
 - `traefik`: `traefik_network_ipv6_subnet: auto` takes the shared network as Docker made it. A
   Docker daemon that gives every new network IPv6 (`default-network-opts` in `daemon.json`, as
   `docker_daemon_extra` can set) made the network dual stack even with an empty setting, and every
