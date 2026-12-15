@@ -27,6 +27,28 @@
   failed_when: false
   when: hortix_has_hub | bool
 
+- name: Read the data volume of the agent
+  ansible.builtin.command:
+    argv: [docker, volume, inspect, --format, "{{ '{{.Mountpoint}}' }}", "{{ hortix_volume }}"]
+  register: hortix_agent_volume
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: hortix_mode == 'agent'
+
+# The agent keeps its identity in agent/agent.json of its data.
+- name: Read the identity of the agent
+  ansible.builtin.stat:
+    path: "{{ hortix_agent_volume.stdout }}/agent/agent.json"
+  register: hortix_identity
+  when:
+    - hortix_mode == 'agent'
+    - hortix_agent_volume.rc == 0
+
+- name: Note whether the agent has enrolled
+  ansible.builtin.set_fact:
+    hortix_enrolled: "{{ hortix_identity.stat.exists | default(false) }}"
+
 - name: Note the state of the installation
   ansible.builtin.set_fact:
     hortix_state: >-

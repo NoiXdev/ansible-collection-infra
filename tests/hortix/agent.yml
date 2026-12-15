@@ -1,0 +1,24 @@
+---
+# The agent scenario: Docker and the hortix role as agent on agenthost, a
+# second test host on the same Docker network as hortixhost, whose hub it
+# enrolls with (run.sh, test_agent). The hortix role runs only when run.sh
+# passes test_hortix=true.
+- name: Converge the agent
+  hosts: agenthost
+  vars_files: [vars.yml]
+  pre_tasks:
+    - name: Install the packages the tests call
+      ansible.builtin.apt:
+        name: [ca-certificates, curl]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+  tasks:
+    - name: Run the docker role
+      ansible.builtin.include_role:
+        name: noixdev.infra.docker
+
+    - name: Run the hortix role
+      ansible.builtin.include_role:
+        name: noixdev.infra.hortix
+      when: test_hortix | default(false) | bool

@@ -19,7 +19,7 @@
 - name: Check that a new agent can enroll
   ansible.builtin.assert:
     that: >-
-      hortix_state != 'install'
+      hortix_enrolled | bool
       or hortix_enroll_token | default('') | length > 0
       or hortix_enroll_hub | default('') | length > 0
     fail_msg: >-
@@ -36,6 +36,13 @@
 - name: Check and install the files
   ansible.builtin.include_tasks: check.yml
   when: not ansible_check_mode
+
+- name: Enroll the agent
+  ansible.builtin.include_tasks: enroll.yml
+  when:
+    - not ansible_check_mode
+    - hortix_mode == 'agent'
+    - not hortix_enrolled | bool
 
 - name: Bring Hortix to the files
   ansible.builtin.include_tasks: apply.yml

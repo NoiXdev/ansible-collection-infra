@@ -2,7 +2,7 @@
 # The test host: Docker and Traefik. The hortix role runs only when run.sh
 # passes test_hortix=true.
 - name: Converge
-  hosts: all
+  hosts: hortixhost
   vars_files: [vars.yml]
   pre_tasks:
     # The base role installs ca-certificates and curl on the servers; the test

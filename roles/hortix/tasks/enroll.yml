@@ -1,0 +1,127 @@
+---
+# A new agent enrolls once: its token (hortix_enroll_token, or one made on
+# hortix_enroll_hub) goes to enroll.env, which only the first start reads.
+# Once the agent has its identity, enroll.env is removed and apply.yml
+# recreates the agent without it; the token is used up then anyway.
+
+- name: Find the container of the hub
+  ansible.builtin.command:
+    argv:
+      - docker
+      - ps
+      - --quiet
+      - --filter
+      - label=com.docker.compose.project={{ hostvars[hortix_enroll_hub].hortix_project | default(hortix_project) }}
+      - --filter
+      - label=com.docker.compose.service=hortix
+  delegate_to: "{{ hortix_enroll_hub if hortix_enroll_hub | length > 0 else inventory_hostname }}"
+  register: hortix_hub_container
+  changed_when: false
+  when: hortix_enroll_token | length == 0
+
+- name: Fail when the hub does not run
+  ansible.builtin.fail:
+    msg: >-
+      Hortix does not run on {{ hortix_enroll_hub }} (hortix_enroll_hub), so
+      no enrollment token can be made there. Set it up first, or set
+      hortix_enroll_token.
+  when:
+    - hortix_enroll_token | length == 0
+    - hortix_hub_container.stdout | length == 0
+
+- name: Make an enrollment token on the hub
+  ansible.builtin.command:
+    argv: [docker, exec, "{{ hortix_hub_container.stdout }}", hortix, token, create, --max-uses=1, --ttl=1h]
+  delegate_to: "{{ hortix_enroll_hub if hortix_enroll_hub | length > 0 else inventory_hostname }}"
+  register: hortix_made_token
+  changed_when: true
+  no_log: true
+  when: hortix_enroll_token | length == 0
+
+- name: Write enroll.env
+  ansible.builtin.copy:
+    dest: "{{ hortix_enroll_file }}"
+    content: |
+      HORTIX_ENROLL_TOKEN={{ hortix_enroll_token if hortix_enroll_token | length > 0 else hortix_made_token.stdout | trim }}
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  diff: false
+
+- name: Enroll the agent
+  block:
+    - name: Write the compose file that reads enroll.env
+      ansible.builtin.template:
+        src: compose.yaml.j2
+        dest: "{{ hortix_compose_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+      vars:
+        hortix_enrolling: true
+
+    - name: Start the agent with its token
+      community.docker.docker_compose_v2:
+        project_src: "{{ hortix_dir }}"
+        state: present
+        pull: missing
+        remove_orphans: true
+        recreate: always
+
+    - name: Wait until the agent has enrolled or fails
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          data="$(docker volume inspect -f '{{ '{{.Mountpoint}}' }}' {{ hortix_volume | quote }})"
+          cid="$(docker compose --project-directory {{ hortix_dir | quote }} ps --all --quiet hortix)"
+          state="$(docker inspect -f '{{ '{{.State.Status}} {{.RestartCount}}' }}' "$cid")"
+          if [ -e "$data/agent/agent.json" ]; then
+            echo enrolled
+          elif [ "$state" != "running 0" ]; then
+            echo failed
+          else
+            echo waiting
+          fi
+        executable: /bin/bash
+      register: hortix_enrollment
+      until: hortix_enrollment.stdout != 'waiting'
+      retries: "{{ (hortix_start_timeout | int / 2) | round(0, 'ceil') | int }}"
+      delay: 2
+      changed_when: false
+
+    - name: Read the last log line of the agent
+      ansible.builtin.command:
+        argv: [docker, compose, --project-directory, "{{ hortix_dir }}", logs, --no-log-prefix, --tail, "1", hortix]
+      register: hortix_enroll_log
+      changed_when: false
+      when: hortix_enrollment.stdout != 'enrolled'
+
+    - name: Stop the agent that did not enroll
+      community.docker.docker_compose_v2:
+        project_src: "{{ hortix_dir }}"
+        state: stopped
+      when: hortix_enrollment.stdout != 'enrolled'
+
+    - name: Fail when the agent does not enroll
+      ansible.builtin.fail:
+        msg: >-
+          The agent did not enroll with the hub at {{ hortix_hub_url }} within
+          {{ hortix_start_timeout }} seconds; its last log line:
+          {{ (hortix_enroll_log.stdout_lines + hortix_enroll_log.stderr_lines) | last | default('') }}.
+          The token may be expired or used up: a new one from hortix token
+          create on the hub (or hortix_enroll_hub) enrolls it on the next run.
+      when: hortix_enrollment.stdout != 'enrolled'
+  always:
+    - name: Remove enroll.env
+      ansible.builtin.file:
+        path: "{{ hortix_enroll_file }}"
+        state: absent
+
+    - name: Write the compose file without enroll.env
+      ansible.builtin.template:
+        src: compose.yaml.j2
+        dest: "{{ hortix_compose_file }}"
+        owner: root
+        group: root
+        mode: "0644"

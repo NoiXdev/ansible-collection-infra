@@ -20,6 +20,14 @@
 #             and a wrong one refused
 #   update    1.0.0-rc.0 (the default re-tagged) updated to the default with
 #             the hub's data kept; a lower version refused
+#   agent     an all-in-one hub with its gateway on the test host's address
+#             and agents on a second test host (agent.yml): check mode makes
+#             no token and writes nothing; hortix_enroll_hub enrolls with a
+#             token made on the hub, the rerun and a rerun after a Docker
+#             restart change nothing, a labelled container gets an archive;
+#             hortix_enroll_token enrolls; an expired token fails with the
+#             hub's address and the agent's last log line, a fresh one
+#             enrolls; no token in any output
 # Each scenario but refusals removes its installation at the end.
 # Every converge runs at -v, and its output must not hold a test secret.
 #
@@ -53,6 +61,7 @@ secrets=("$secret_key" "$s3_secret" "$admin_password")
 
 cleanup() {
   [ "${KEEP:-0}" = 1 ] || [ -z "$host" ] || docker rm -f -v "$host" >/dev/null 2>&1 || true
+  [ "${KEEP:-0}" = 1 ] || [ -z "${agent:-}" ] || docker rm -f -v "$agent" >/dev/null 2>&1 || true
 }
 # shellcheck source=/dev/null
 . "$here/../lib/suite.sh"
@@ -204,10 +213,11 @@ remove_hortix() {
 }
 
 # RustFS on the Traefik network as s3.test with the bucket hortix-test, the
-# backup target of the scenarios (keys: hortixtest and the run's s3_secret).
+# backup target of the scenarios (keys: hortixtest and the run's s3_secret);
+# published on port 9000 of the test host for the agent scenario's agents.
 start_s3() {
   if [ -z "$(h docker ps --quiet --filter name=^rustfs$)" ]; then
-    h docker run --detach --name=rustfs --network=proxy --network-alias=s3.test \
+    h docker run --detach --name=rustfs --network=proxy --network-alias=s3.test --publish=9000:9000 \
       --restart=unless-stopped --env=RUSTFS_ACCESS_KEY=hortixtest \
       "--env=RUSTFS_SECRET_KEY=$s3_secret" rustfs/rustfs:1.0.5 >/dev/null
   fi
@@ -237,6 +247,7 @@ wait_archive() {
     sleep 5
   done
   h docker logs --tail 30 "$(hortix_cid)" >&2 || true
+  [ -z "${agent:-}" ] || a docker logs --tail 30 "$(agent_cid)" >&2 || true
   fail "no archive of the job $1 within $2 seconds"
 }
 # start_demo: a container whose volume demo-data Hortix backs up as job demo
@@ -249,14 +260,15 @@ start_demo() {
 }
 
 # The role variables of a working all-in-one (or hub): RustFS as target, a
-# policy every minute, an admin from a secret file; as a JSON file for -e @.
+# policy every minute (or [schedule]), an admin from a secret file; as a JSON
+# file for -e @. [endpoint] replaces s3.test:9000.
 write_config_vars() {
   local schedule="${1:-* * * * *}"
-  SCHEDULE="$schedule" python3 -c '
+  SCHEDULE="$schedule" ENDPOINT="${2:-s3.test:9000}" python3 -c '
 import json, os
 print(json.dumps({"hortix_bind": ["127.0.0.1"], "hortix_config": {
   "targets": [{"id": "s3", "name": "Test S3", "type": "s3", "s3": {
-    "endpoint": "s3.test:9000", "region": "us-east-1", "bucket": "hortix-test",
+    "endpoint": os.environ["ENDPOINT"], "region": "us-east-1", "bucket": "hortix-test",
     "path_style": True, "insecure": True,
     "access_key": "${S3_ACCESS_KEY}", "secret_key_file": "/run/secrets/s3_secret"}}],
   "policies": [{"id": "test", "name": "Test", "default": True, "schedule": os.environ["SCHEDULE"],
@@ -463,10 +475,140 @@ test_update() {
   remove_hortix
 }
 
+# The agent scenario: a second test host (agent, the same image) on the test
+# host's Docker network, with agent.yml.
+agent=
+# a <cmd...>: run in the agent host.
+a() { docker exec "$agent" "$@"; }
+# start_agent <ubuntu>: a fresh agent host (an earlier one removed).
+start_agent() {
+  agent="noixdev-hortix-agent-$1"
+  docker rm -f -v "$agent" >/dev/null 2>&1 || true
+  noix_cache_run=() && noix_cache_array noix_cache_run noix_cache_run_args
+  docker run -d --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+    --tmpfs /run --tmpfs /run/lock -v /var/lib/docker -v /var/lib/containerd \
+    --name "$agent" ${noix_cache_run[@]+"${noix_cache_run[@]}"} "noixdev-infra-host:$1" >/dev/null
+  noix_cache_host_setup "$agent"
+  until (a systemctl is-system-running 2>/dev/null || true) | grep -Eq "running|degraded"; do sleep 1; done
+  a rm -f /usr/sbin/policy-rc.d
+}
+# agent_play [-e ...]: agent.yml at -v with the role's secrets; its output
+# goes to converge.log, which holds no secret and no token.
+agent_play() {
+  local rc=0
+  local noix_cache_play=() && noix_cache_array noix_cache_play noix_cache_play_args
+  ansible-playbook -v -i "$here/inventory.yml" -e "test_host=$host" -e "agent_host=$agent" \
+    ${noix_cache_play[@]+"${noix_cache_play[@]}"} -e "@$out/role-vars.json" -e "@$out/agent-vars.json" \
+    "$here/agent.yml" "$@" >"$out/converge.log" 2>&1 || rc=$?
+  expect_no_secrets "$out/converge.log" "the agent's converge output"
+  ! grep -q 'hxa1\.' "$out/converge.log" || fail "a token in the agent's converge output"
+  return "$rc"
+}
+agent_converge() {
+  agent_play "$@" || { cat "$out/converge.log" >&2; fail "the agent's converge failed"; }
+}
+agent_converge_unchanged() {
+  agent_converge "$@"
+  grep -Eq 'changed=0 +unreachable=0 +failed=0' "$out/converge.log" \
+    || { cat "$out/converge.log" >&2; fail "the repeated agent converge changed something"; }
+}
+agent_converge_fails() {
+  if agent_play "$@"; then cat "$out/converge.log" >&2; fail "the agent's converge succeeded, but must fail"; fi
+}
+# The agent's Hortix container.
+agent_cid() {
+  a docker ps --all --quiet --filter label=com.docker.compose.project=hortix \
+    --filter label=com.docker.compose.service=hortix
+}
+# used_tokens: how many of the hub's tokens are used up.
+used_tokens() { hx token list | grep -c 'used up' || true; }
+# expect_enrolled: the agent enrolled and runs without its token.
+expect_enrolled() {
+  a test -e "$app_dir/compose.yaml" || fail "no compose file on the agent"
+  a test ! -e "$app_dir/enroll.env" || fail "enroll.env is left on the agent"
+  ! grep -q enroll.env <(a cat "$app_dir/compose.yaml") || fail "the agent's compose file still names enroll.env"
+  ! a docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(agent_cid)" | grep -q '^HORTIX_ENROLL_TOKEN=' \
+    || fail "the agent's container has HORTIX_ENROLL_TOKEN"
+  a docker logs "$(agent_cid)" 2>&1 | grep -q 'agent starting' || fail "the agent did not start"
+  ! a docker logs "$(agent_cid)" 2>&1 | grep -q 'hxa1\.' || fail "a token in the agent's log"
+}
+
+test_agent() {
+  echo "== agent (ubuntu $1)"
+  start_s3
+  local hub_ip
+  hub_ip="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$host" | cut -d' ' -f1)"
+  [[ "$hub_ip" =~ ^[0-9.]+$ ]] || fail "the test host has no address: $hub_ip"
+  # Agents upload to the target themselves: RustFS through the test host.
+  write_config_vars '* * * * *' "$hub_ip:9000"
+  # The hub: all-in-one with the gateway on the test host's address.
+  role_converge -e "@$out/config-vars.json" -e "hortix_grpc_public_addr=$hub_ip:8443" \
+    -e "{\"hortix_grpc_bind\": [\"$hub_ip\"]}"
+  python3 -c 'import json, sys; print(json.dumps({"hortix_mode": "agent", "hortix_hub_url": sys.argv[1] + ":8443"}))' \
+    "$hub_ip" >"$out/agent-vars.json"
+
+  # Check mode on a fresh agent host (with Docker): no token, nothing written.
+  start_agent "$1"
+  agent_converge -e test_hortix=false
+  local used
+  used="$(used_tokens)"
+  local tokens
+  tokens="$(hx token list | wc -l)"
+  agent_converge --check -e hortix_enroll_hub=hortixhost
+  [ "$(hx token list | wc -l)" = "$tokens" ] || fail "check mode created a token"
+  a test ! -e "$app_dir" || fail "check mode wrote $app_dir"
+
+  # Enrolled through hortix_enroll_hub: one token used up on the hub.
+  agent_converge -e hortix_enroll_hub=hortixhost
+  expect_enrolled
+  [ "$(used_tokens)" = "$((used + 1))" ] || fail "no used-up token on the hub"
+  tokens="$(hx token list | wc -l)"
+  agent_converge_unchanged -e hortix_enroll_hub=hortixhost
+  [ "$(hx token list | wc -l)" = "$tokens" ] || fail "the rerun created a token"
+
+  # A labelled container on the agent host gets backed up by the hub's policy.
+  a docker rm -f demo >/dev/null 2>&1 || true
+  a docker run --detach --name=demo --label=hortix.job=agentdemo --label=hortix.volumes=demo-data \
+    -v demo-data:/data --entrypoint=sleep "noixdev/hortix:$version" infinity >/dev/null
+  a docker exec demo sh -c 'echo hortix-agent-demo >/data/file'
+  wait_archive agentdemo 300
+
+  # Docker restarted on the agent host: the rerun changes nothing.
+  a systemctl restart docker
+  agent_converge_unchanged -e hortix_enroll_hub=hortixhost
+
+  # A fresh agent host with a token from hortix token create.
+  start_agent "$1"
+  local token
+  token="$(hx token create --ttl 1h 2>/dev/null)"
+  secrets+=("$token")
+  agent_converge -e "hortix_enroll_token=$token"
+  expect_enrolled
+
+  # A fresh agent host with an expired token: refused with the hub's address
+  # and the agent's last log line, enroll.env removed; a fresh token enrolls.
+  start_agent "$1"
+  token="$(hx token create --ttl 1s 2>/dev/null)"
+  secrets+=("$token")
+  sleep 2
+  agent_converge_fails -e "hortix_enroll_token=$token"
+  grep -qF "$hub_ip:8443" "$out/converge.log" || { cat "$out/converge.log" >&2; fail "the failure lacks the hub's address"; }
+  grep -q 'enroll' "$out/converge.log" || { cat "$out/converge.log" >&2; fail "the failure lacks the agent's log line"; }
+  a test ! -e "$app_dir/enroll.env" || fail "enroll.env is left after the failure"
+  token="$(hx token create --ttl 1h 2>/dev/null)"
+  secrets+=("$token")
+  agent_converge -e "hortix_enroll_token=$token"
+  expect_enrolled
+
+  docker rm -f -v "$agent" >/dev/null 2>&1 || true
+  agent=
+  remove_hortix
+}
+
 # All scenarios by default; NOIXDEV_INFRA_HORTIX_TESTS="refusals" runs only
 # these. A new scenario is a test_<name> function and one line in the case
 # below.
-all_scenarios="refusals allinone hub apply update"
+all_scenarios="refusals allinone hub apply update agent"
 scenarios="${NOIXDEV_INFRA_HORTIX_TESTS:-$all_scenarios}"
 for ubuntu in $releases; do
   out="$tests/output/hortix-$ubuntu"
@@ -479,6 +621,7 @@ for ubuntu in $releases; do
       hub) test_hub "$ubuntu" ;;
       apply) test_apply "$ubuntu" ;;
       update) test_update "$ubuntu" ;;
+      agent) test_agent "$ubuntu" ;;
       *) fail "unknown scenario $scenario ($all_scenarios)" ;;
     esac
   done
