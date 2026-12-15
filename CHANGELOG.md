@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- `hortix` (new): Hortix, backups of labelled Docker containers, in Docker Compose as `hub`,
+  `agent`, `all-in-one` or `standalone` (`hortix_mode`, default `all-in-one`). `hortix_version`
+  (`1.0.0-rc.1`; a lower version than the installed one is refused), `hortix_image`
+  (`noixdev/hortix`), `hortix_dir` (`/opt/hortix`), `hortix_project` (`hortix`, data volume
+  `<project>-data`). `hortix_config` (`{}`) is Hortix's configuration file as it is, with secrets
+  only as files of `hortix_secrets` (`{}`, `/run/secrets/<name>`) or `${NAME}` from `hortix_env`
+  (`{}`); every run has Hortix validate the files before they replace the installed ones. Changes
+  Hortix takes over running are reloaded (`SIGHUP`), others recreate the container and the run
+  names them; agents stop with a two-minute grace period. `hortix_timezone` (`""`),
+  `hortix_start_timeout` (`120`). Hub and all-in-one: `hortix_secret_key` (required, 64 hex; a
+  changed key is refused, checked against a recorded fingerprint or the hub's data),
+  `hortix_host` (`""`), `hortix_traefik_network` (`proxy`), `hortix_traefik_entrypoint`
+  (required with a host), `hortix_traefik_middlewares` (`[]`), `hortix_traefik_name`
+  (`hortix_project`), `hortix_public_url` (`https://<hortix_host>`), `hortix_bind` (`[]`),
+  `hortix_grpc_bind` (`[]`, required for a hub) and `hortix_grpc_public_addr` (`""`). Agents:
+  `hortix_agent_name` (`inventory_hostname`), `hortix_hub_url` (`""`), and enrollment once by
+  `hortix_enroll_token` (`""`) or a token the role makes on `hortix_enroll_hub` (`""`), a hub of
+  the same inventory; the token is used for the first start only and never printed.
+
 ## 0.11.1 — 2026-12-12
 
 - `traefik`: `traefik_network_ipv6_subnet: auto` takes the shared network as Docker made it. A
