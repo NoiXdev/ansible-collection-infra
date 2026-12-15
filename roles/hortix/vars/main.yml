@@ -18,3 +18,8 @@ hortix_enroll_file: "{{ hortix_dir }}/enroll.env"
 hortix_volume: "{{ hortix_project }}-data"
 hortix_has_hub: "{{ hortix_mode in ['hub', 'all-in-one'] }}"
 hortix_has_agent: "{{ hortix_mode != 'hub' }}"
+# Written before the files change and removed once Hortix runs on them.
+hortix_restart_marker: "{{ hortix_dir }}/restart-pending"
+# Where the files are written first: a staging directory (validated, then
+# moved in), or the installation itself in check mode.
+hortix_stage: "{{ hortix_dir if ansible_check_mode else hortix_dir ~ '/.stage' }}"

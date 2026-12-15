@@ -1,0 +1,78 @@
+---
+# Writes the files as the settings say. In a real run they go to a staging
+# directory first (check.yml validates them there and moves them in); in
+# check mode they are compared with the installed ones directly.
+
+- name: Create the Hortix directory
+  ansible.builtin.file:
+    path: "{{ hortix_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Create the staging directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - "{{ hortix_stage }}"
+    - "{{ hortix_stage }}/secrets"
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Write the environment file
+  ansible.builtin.copy:
+    dest: "{{ hortix_stage }}/hortix.env"
+    content: |
+      {% if hortix_has_hub | bool %}
+      HORTIX_SECRET_KEY={{ hortix_secret_key }}
+      {% endif %}
+      {% for name, value in hortix_env | dictsort %}
+      {{ name }}={{ value }}
+      {% endfor %}
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  diff: false
+  changed_when: ansible_check_mode and hortix_env_written.changed
+  register: hortix_env_written
+
+- name: Write the secret files
+  ansible.builtin.copy:
+    dest: "{{ hortix_stage }}/secrets/{{ item.key }}"
+    content: "{{ item.value }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ hortix_secrets | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  no_log: true
+  diff: false
+  changed_when: ansible_check_mode and hortix_secret_written.changed
+  register: hortix_secret_written
+
+- name: Write hortix.yml
+  ansible.builtin.template:
+    src: hortix.yml.j2
+    dest: "{{ hortix_stage }}/hortix.yml"
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: ansible_check_mode and hortix_config_written.changed
+  register: hortix_config_written
+
+- name: Write the compose file
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ hortix_stage }}/compose.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: ansible_check_mode and hortix_compose_written.changed
+  register: hortix_compose_written

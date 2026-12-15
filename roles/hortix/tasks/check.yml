@@ -1,0 +1,111 @@
+---
+# hortix config validate on the staged files, in a throwaway container of the
+# target version, before anything is replaced. A refused file stops the run
+# and leaves the installation as it was; then the staged files move in.
+
+- name: Check the staged configuration with hortix config validate
+  ansible.builtin.command:
+    argv: >-
+      {{ ['docker', 'run', '--rm', '--env-file', hortix_stage ~ '/hortix.env',
+          '-v', hortix_stage ~ '/hortix.yml:/etc/hortix/hortix.yml:ro']
+         + (hortix_secrets.keys() | sort
+            | map('regex_replace', '^(.*)$', '-v=' ~ hortix_stage ~ '/secrets/\1:/run/secrets/\1:ro') | list)
+         + [hortix_image ~ ':' ~ hortix_version, 'config', 'validate', '/etc/hortix/hortix.yml'] }}
+  register: hortix_validate
+  changed_when: false
+  failed_when: false
+
+- name: Remove the staged files of a refused configuration
+  ansible.builtin.file:
+    path: "{{ hortix_stage }}"
+    state: absent
+  changed_when: false
+  when: hortix_validate.rc != 0
+
+- name: Fail when Hortix refuses the configuration
+  ansible.builtin.fail:
+    msg: >-
+      Hortix refuses the configuration from hortix_config, hortix_secrets and
+      hortix_env ({{ (hortix_validate.stderr ~ ' ' ~ hortix_validate.stdout) | trim }}).
+      The installation in {{ hortix_dir }} is unchanged.
+  when: hortix_validate.rc != 0
+
+- name: Read the installed hortix.yml
+  ansible.builtin.slurp:
+    src: "{{ hortix_config_file }}"
+  register: hortix_old_config_read
+  failed_when: false
+
+- name: Compare the staged files with the installed ones
+  ansible.builtin.command:
+    argv: [diff, -rq, "{{ hortix_stage }}", "{{ hortix_dir }}", -x, .stage, -x, restart-pending, -x, .secret_key.sha256, -x, enroll.env]
+  register: hortix_diff
+  changed_when: false
+  failed_when: hortix_diff.rc > 1
+
+# Written before the files change and removed once Hortix runs on them: a run
+# stopped in between leaves it, and the next run recreates Hortix.
+- name: Note the restart before the files change
+  ansible.builtin.copy:
+    dest: "{{ hortix_restart_marker }}"
+    content: |
+      # Written by the noixdev.infra.hortix role before it changed the files
+      # of Hortix, and removed once Hortix runs on them. While it exists the
+      # role recreates Hortix.
+    owner: root
+    group: root
+    mode: "0644"
+  when: hortix_diff.rc == 1 and hortix_state != 'install'
+
+- name: Move the staged files in
+  ansible.builtin.copy:
+    src: "{{ hortix_stage }}/{{ item.name }}"
+    dest: "{{ hortix_dir }}/{{ item.name }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+    directory_mode: "0700"
+  loop:
+    - {name: hortix.env, mode: "0600"}
+    - {name: hortix.yml, mode: "0644"}
+    - {name: compose.yaml, mode: "0644"}
+    - {name: secrets/, mode: "0600"}
+  loop_control:
+    label: "{{ item.name }}"
+  register: hortix_moved
+  # hortix.env and the secret files hold secrets.
+  no_log: true
+  diff: false
+
+- name: Find secret files no longer set
+  ansible.builtin.find:
+    paths: "{{ hortix_secrets_dir }}"
+    file_type: file
+  register: hortix_secret_files
+
+- name: Remove secret files no longer set
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ hortix_secret_files.files | rejectattr('path', 'in', hortix_secrets.keys() | map('regex_replace', '^', hortix_secrets_dir ~ '/') | list) | list }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  register: hortix_secrets_removed
+
+- name: Remove the staging directory
+  ansible.builtin.file:
+    path: "{{ hortix_stage }}"
+    state: absent
+  changed_when: false
+
+- name: Note what changed
+  ansible.builtin.set_fact:
+    hortix_changed:
+      env: "{{ hortix_moved.results[0] is changed }}"
+      config: "{{ hortix_moved.results[1] is changed }}"
+      compose: "{{ hortix_moved.results[2] is changed }}"
+      secrets: "{{ hortix_moved.results[3] is changed or hortix_secrets_removed is changed }}"
+    hortix_old_config: >-
+      {{ ((hortix_old_config_read.content | b64decode | from_yaml)
+          if hortix_old_config_read.content is defined else {}) | default({}, true) }}

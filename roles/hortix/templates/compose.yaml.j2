@@ -1,0 +1,96 @@
+# {{ ansible_managed }}
+services:
+  hortix:
+    image: {{ hortix_image }}:{{ hortix_version }}
+    command: {{ hortix_command[hortix_mode] }}
+    restart: unless-stopped
+{% if hortix_has_agent | bool %}
+    # Long on purpose: a running backup may have stopped an application
+    # container (hortix.stop) and must restart it before Hortix is killed.
+    stop_grace_period: 2m
+{% endif %}
+    # Secrets: hortix_secret_key and hortix_env (mode 0600).
+    env_file:
+      - hortix.env
+{% if hortix_enrolling | default(false) | bool %}
+      # Only for the first start of an agent: its enrollment token.
+      - enroll.env
+{% endif %}
+{% set env = {} %}
+{% if hortix_has_hub | bool %}
+{%   set _ = env.update({'HORTIX_HUB_GRPC_PUBLIC_ADDR': hortix_grpc_public_addr, 'HORTIX_HUB_PUBLIC_URL': hortix_public_url}) %}
+{% endif %}
+{% if hortix_mode in ['agent', 'standalone'] %}
+{%   set _ = env.update({'HORTIX_AGENT_NAME': hortix_agent_name}) %}
+{% endif %}
+{% if hortix_mode == 'agent' %}
+{%   set _ = env.update({'HORTIX_HUB_URL': hortix_hub_url}) %}
+{% endif %}
+{% if hortix_has_agent | bool %}
+{%   set _ = env.update({'HORTIX_AGENT_TIMEZONE': hortix_timezone}) %}
+{% endif %}
+{% set env = env | dict2items | rejectattr('value', 'equalto', '') | list %}
+{% if env | length > 0 %}
+    environment:
+{%   for item in env %}
+      {{ item.key }}: {{ item.value | string | to_json }}
+{%   endfor %}
+{% endif %}
+    volumes:
+{% if hortix_has_agent | bool %}
+      # Effectively root on this host.
+      - /var/run/docker.sock:/var/run/docker.sock
+{% endif %}
+      - ./hortix.yml:/etc/hortix/hortix.yml:ro
+      - data:/var/lib/hortix
+{% if hortix_secrets | length > 0 %}
+    secrets:
+{%   for name in hortix_secrets.keys() | sort %}
+      - {{ name }}
+{%   endfor %}
+{% endif %}
+{% set ports = [] %}
+{% if hortix_has_hub | bool %}
+{%   for entry, port in (hortix_bind | product([8080]) | list) + (hortix_grpc_bind | product([8443]) | list) %}
+{%     set _ = ports.append((entry if entry is match('^(\\[[0-9A-Fa-f:.]+\\]|[0-9.]+):[0-9]+$') else entry ~ ':' ~ port) ~ ':' ~ port) %}
+{%   endfor %}
+{% endif %}
+{% if ports | length > 0 %}
+    ports:
+{%   for item in ports %}
+      - "{{ item }}"
+{%   endfor %}
+{% endif %}
+{% if hortix_has_hub | bool and hortix_host | length > 0 %}
+{% set name = hortix_traefik_name %}
+    networks: [default, proxy]
+    labels:
+      - traefik.enable=true
+      - "traefik.http.routers.{{ name }}.rule=Host(`{{ hortix_host }}`)"
+      - traefik.http.routers.{{ name }}.entrypoints={{ hortix_traefik_entrypoint }}
+{%   if hortix_traefik_middlewares | length > 0 %}
+      - "traefik.http.routers.{{ name }}.middlewares={{ hortix_traefik_middlewares | join(',') }}"
+{%   endif %}
+      - traefik.http.routers.{{ name }}.service={{ name }}
+      # Plain HTTP stays on the compose networks; Traefik terminates TLS.
+      - traefik.http.services.{{ name }}.loadbalancer.server.port=8080
+{% endif %}
+
+volumes:
+  data:
+    name: {{ hortix_volume }}
+{% if hortix_secrets | length > 0 %}
+
+secrets:
+{%   for name in hortix_secrets.keys() | sort %}
+  {{ name }}:
+    file: ./secrets/{{ name }}
+{%   endfor %}
+{% endif %}
+{% if hortix_has_hub | bool and hortix_host | length > 0 %}
+
+networks:
+  proxy:
+    name: {{ hortix_traefik_network }}
+    external: true
+{% endif %}

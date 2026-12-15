@@ -5,6 +5,13 @@
 # 8081; vars.yml). hortix.test resolves to 127.0.0.1 on the test host.
 #   refusals  settings the role must refuse: each run fails with its message
 #             and leaves no /opt/hortix
+#   allinone  all-in-one with RustFS (s3.test) as target: the files and their
+#             modes, the web interface on 127.0.0.1:8080 and through Traefik
+#             on the internal entrypoint only, a labelled container backed up
+#             by a policy every minute; without a configuration Hortix logs a
+#             setup token and the role says where
+#   hub       hub mode: the gateway on 127.0.0.1:8443, no Docker socket, no
+#             stop grace period, the web interface through Traefik
 # Each scenario but refusals removes its installation at the end.
 # Every converge runs at -v, and its output must not hold a test secret.
 #
@@ -26,6 +33,8 @@ releases="${HORTIX_UBUNTU:-24.04 26.04}"
 host=
 
 app_dir=/opt/hortix
+# The image tag of the role's default, also the demo container's image.
+version=1.0.0-rc.1
 
 # Generated for this run, so that no test secret lives in the repository.
 secret_key="$(openssl rand -hex 32)"
@@ -164,10 +173,161 @@ test_refusals() {
   refused "hortix_secrets" -e '{"hortix_secrets": {"Bad/Name": "bad-name-test-value"}}'
 }
 
+# The ID of the Hortix container (stopped ones too), empty without one.
+hortix_cid() {
+  h docker ps --all --quiet --filter label=com.docker.compose.project=hortix \
+    --filter label=com.docker.compose.service=hortix
+}
+# hortix_env_of: the container's environment, one variable per line.
+hortix_env_of() {
+  h docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(hortix_cid)"
+}
+# status_of <url> [curl args...]: the HTTP status of a request in the test
+# host, without following redirects.
+status_of() {
+  h curl -s -o /dev/null -w '%{http_code}' "$@" || true
+}
+# Removes the installation: containers, files and data.
+remove_hortix() {
+  if h test -e "$app_dir/compose.yaml"; then
+    h docker compose --project-directory "$app_dir" down --volumes >/dev/null 2>&1 || true
+  fi
+  h rm -rf "$app_dir"
+}
+
+# RustFS on the Traefik network as s3.test with the bucket hortix-test, the
+# backup target of the scenarios (keys: hortixtest and the run's s3_secret).
+start_s3() {
+  if [ -z "$(h docker ps --quiet --filter name=^rustfs$)" ]; then
+    h docker run --detach --name=rustfs --network=proxy --network-alias=s3.test \
+      --restart=unless-stopped --env=RUSTFS_ACCESS_KEY=hortixtest \
+      "--env=RUSTFS_SECRET_KEY=$s3_secret" rustfs/rustfs:1.0.5 >/dev/null
+  fi
+  local _try
+  for _try in $(seq 1 30); do
+    if aws_s3 s3api head-bucket --bucket=hortix-test >/dev/null 2>&1 \
+      || aws_s3 s3api create-bucket --bucket=hortix-test >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  fail "RustFS does not answer"
+}
+# aws_s3 <args...>: the AWS CLI against RustFS on the Traefik network.
+aws_s3() {
+  h docker run --rm --network=proxy --env=AWS_ACCESS_KEY_ID=hortixtest \
+    "--env=AWS_SECRET_ACCESS_KEY=$s3_secret" --env=AWS_DEFAULT_REGION=us-east-1 \
+    amazon/aws-cli:2.31.0 --endpoint-url=http://s3.test:9000 "$@"
+}
+# wait_archive <job> <seconds>: an archive of the job appears in the bucket.
+wait_archive() {
+  local _try
+  for _try in $(seq 1 "$(($2 / 5))"); do
+    if aws_s3 s3 ls --recursive s3://hortix-test/ 2>/dev/null | grep -q "/$1/"; then
+      return 0
+    fi
+    sleep 5
+  done
+  h docker logs --tail 30 "$(hortix_cid)" >&2 || true
+  fail "no archive of the job $1 within $2 seconds"
+}
+# start_demo: a container whose volume demo-data Hortix backs up as job demo
+# (the Hortix image, which is there anyway, sleeping).
+start_demo() {
+  h docker rm -f demo >/dev/null 2>&1 || true
+  h docker run --detach --name=demo --label=hortix.job=demo --label=hortix.volumes=demo-data \
+    -v demo-data:/data --entrypoint=sleep "noixdev/hortix:$version" infinity >/dev/null
+  h docker exec demo sh -c 'echo hortix-demo >/data/file'
+}
+
+# The role variables of a working all-in-one (or hub): RustFS as target, a
+# policy every minute, an admin from a secret file; as a JSON file for -e @.
+write_config_vars() {
+  local schedule="${1:-* * * * *}"
+  SCHEDULE="$schedule" python3 -c '
+import json, os
+print(json.dumps({"hortix_bind": ["127.0.0.1"], "hortix_config": {
+  "targets": [{"id": "s3", "name": "Test S3", "type": "s3", "s3": {
+    "endpoint": "s3.test:9000", "region": "us-east-1", "bucket": "hortix-test",
+    "path_style": True, "insecure": True,
+    "access_key": "${S3_ACCESS_KEY}", "secret_key_file": "/run/secrets/s3_secret"}}],
+  "policies": [{"id": "test", "name": "Test", "default": True, "schedule": os.environ["SCHEDULE"],
+                "targets": ["s3"], "retention": {"keep_last": 3}}],
+  "users": [{"username": "admin", "role": "admin", "password_file": "/run/secrets/admin_password"}]}}))' >"$out/config-vars.json"
+}
+
+test_allinone() {
+  echo "== allinone (ubuntu $1)"
+  start_s3
+  write_config_vars
+  role_converge -e "@$out/config-vars.json"
+  role_converge_unchanged -e "@$out/config-vars.json"
+  expect_in_log "runs as all-in-one"
+
+  # Files: no secret where it does not belong, the secret ones root 0600.
+  h cat "$app_dir/hortix.yml" >"$out/hortix.yml"
+  expect_no_secrets "$out/hortix.yml" "hortix.yml"
+  h cat "$app_dir/compose.yaml" >"$out/compose.yaml"
+  expect_no_secrets "$out/compose.yaml" "compose.yaml"
+  local f
+  for f in hortix.env secrets/s3_secret secrets/admin_password .secret_key.sha256; do
+    [ "$(h stat -c '%U %a' "$app_dir/$f")" = "root 600" ] || fail "$f is not root 0600: $(h stat -c '%U %a' "$app_dir/$f")"
+  done
+  h test ! -e "$app_dir/.stage" || fail "the staging directory is left"
+  h test ! -e "$app_dir/restart-pending" || fail "restart-pending is left"
+
+  # Published: the web interface on 127.0.0.1 only, no gateway.
+  local ports
+  ports="$(h docker port "$(hortix_cid)")"
+  [ "$ports" = "8080/tcp -> 127.0.0.1:8080" ] || fail "published ports: $ports"
+  [ "$(status_of http://127.0.0.1:8080/)" -lt 500 ] || fail "the web interface on 127.0.0.1:8080 does not answer"
+
+  # Through Traefik on the internal entrypoint only.
+  local code
+  code="$(status_of -H 'Host: hortix.test' http://127.0.0.1:8081/)"
+  [ "$code" != 404 ] && [ "$code" -lt 500 ] || fail "hortix.test on the internal entrypoint: $code"
+  code="$(status_of -H 'Host: hortix.test' http://127.0.0.1:80/)"
+  [ "$code" = 404 ] || fail "hortix.test on the web entrypoint: $code (must be Traefik's 404)"
+  hortix_env_of | grep -qx 'HORTIX_HUB_PUBLIC_URL=https://hortix.test' || fail "HORTIX_HUB_PUBLIC_URL is not https://hortix.test"
+  ! hortix_env_of | grep -q '^HORTIX_AGENT_TIMEZONE=' || fail "HORTIX_AGENT_TIMEZONE is set although hortix_timezone is empty"
+
+  # A labelled container gets backed up by the policy every minute.
+  start_demo
+  wait_archive demo 240
+  h docker rm -f demo >/dev/null
+  remove_hortix
+
+  # Without a configuration and users: Hortix runs and logs a setup token;
+  # the report names where, not the token.
+  role_converge -e '{"hortix_config": {}}'
+  expect_in_log "setup_token"
+  expect_in_log "docker compose logs hortix"
+  h docker logs "$(hortix_cid)" 2>&1 | grep -q setup_token || fail "no setup_token in Hortix's log"
+  role_converge_unchanged -e '{"hortix_config": {}}'
+  remove_hortix
+}
+
+test_hub() {
+  echo "== hub (ubuntu $1)"
+  local hub=(-e hortix_mode=hub -e hortix_grpc_public_addr=hub.hortix.test:8443 -e '{"hortix_grpc_bind": ["127.0.0.1"]}')
+  role_converge "${hub[@]}"
+  role_converge_unchanged "${hub[@]}"
+  local ports
+  ports="$(h docker port "$(hortix_cid)")"
+  [ "$ports" = "8443/tcp -> 127.0.0.1:8443" ] || fail "published ports: $ports"
+  ! h docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' "$(hortix_cid)" | grep -q docker.sock \
+    || fail "the hub has the Docker socket"
+  ! grep -q stop_grace_period <(h cat "$app_dir/compose.yaml") || fail "the hub has a stop grace period"
+  local code
+  code="$(status_of -H 'Host: hortix.test' http://127.0.0.1:8081/)"
+  [ "$code" != 404 ] && [ "$code" -lt 500 ] || fail "hortix.test on the internal entrypoint: $code"
+  remove_hortix
+}
+
 # All scenarios by default; NOIXDEV_INFRA_HORTIX_TESTS="refusals" runs only
 # these. A new scenario is a test_<name> function and one line in the case
 # below.
-all_scenarios="refusals"
+all_scenarios="refusals allinone hub"
 scenarios="${NOIXDEV_INFRA_HORTIX_TESTS:-$all_scenarios}"
 for ubuntu in $releases; do
   out="$tests/output/hortix-$ubuntu"
@@ -176,6 +336,8 @@ for ubuntu in $releases; do
   for scenario in $scenarios; do
     case "$scenario" in
       refusals) test_refusals "$ubuntu" ;;
+      allinone) test_allinone "$ubuntu" ;;
+      hub) test_hub "$ubuntu" ;;
       *) fail "unknown scenario $scenario ($all_scenarios)" ;;
     esac
   done

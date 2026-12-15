@@ -1,0 +1,33 @@
+---
+# Reads the installation: the version in the compose file, whether a run
+# left a restart pending, and the recorded fingerprint of the secret key.
+
+- name: Read the compose file
+  ansible.builtin.slurp:
+    src: "{{ hortix_compose_file }}"
+  register: hortix_compose_read
+  failed_when: false
+
+- name: Read the installed version
+  ansible.builtin.set_fact:
+    hortix_installed_version: >-
+      {{ ((hortix_compose_read.content | default('') | b64decode)
+          | regex_search('image: *' ~ (hortix_image | regex_escape) ~ ':(\S+)', '\1') | default([''], true)) | first }}
+
+- name: Read the marker of a pending restart
+  ansible.builtin.stat:
+    path: "{{ hortix_restart_marker }}"
+  register: hortix_restart_read
+
+- name: Read the fingerprint of the secret key
+  ansible.builtin.slurp:
+    src: "{{ hortix_fingerprint_file }}"
+  register: hortix_fingerprint_read
+  failed_when: false
+  when: hortix_has_hub | bool
+
+- name: Note the state of the installation
+  ansible.builtin.set_fact:
+    hortix_state: >-
+      {{ 'install' if hortix_installed_version | length == 0
+         else ('update' if hortix_installed_version != hortix_version | string else 'present') }}

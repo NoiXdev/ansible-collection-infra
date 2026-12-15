@@ -1,0 +1,14 @@
+---
+# Starts Hortix on the files, or brings it to them: a changed compose file
+# or environment recreates it (Compose sees both), changed secret files and a
+# pending restart recreate it too.
+
+- name: Start Hortix
+  community.docker.docker_compose_v2:
+    project_src: "{{ hortix_dir }}"
+    state: present
+    pull: missing
+    remove_orphans: true
+    recreate: >-
+      {{ 'always' if hortix_changed.secrets | bool or hortix_restart_read.stat.exists else 'auto' }}
+  register: hortix_started

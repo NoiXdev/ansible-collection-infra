@@ -1,0 +1,28 @@
+---
+# After a start that ran: the fingerprint of the secret key recorded, the
+# pending restart done, and a short report.
+
+- name: Record the fingerprint of the secret key
+  ansible.builtin.copy:
+    dest: "{{ hortix_fingerprint_file }}"
+    content: "{{ hortix_secret_key | lower | hash('sha256') }}\n"
+    owner: root
+    group: root
+    mode: "0600"
+  when: hortix_has_hub | bool
+
+- name: Remove the marker of a pending restart
+  ansible.builtin.file:
+    path: "{{ hortix_restart_marker }}"
+    state: absent
+
+- name: Report Hortix
+  ansible.builtin.debug:
+    msg: >-
+      Hortix {{ hortix_version }} runs as {{ hortix_mode }} in {{ hortix_dir }}{{
+      (', web interface ' ~ (hortix_public_url if hortix_public_url | length > 0 else 'http://' ~ hortix_host))
+      if hortix_has_hub | bool and hortix_host | length > 0 else '' }}{{
+      ('. No users are declared in hortix_config: on the first start Hortix logs a setup token'
+       ~ ' (docker compose logs hortix in ' ~ hortix_dir ~ ', the line with setup_token);'
+       ~ ' open /setup with it to create the first admin')
+      if hortix_has_hub | bool and (hortix_config.users | default([])) | length == 0 else '' }}.

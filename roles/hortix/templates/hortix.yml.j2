@@ -1,0 +1,5 @@
+# {{ ansible_managed }}
+# Hortix's configuration (hortix_config). No secret here: secrets are files
+# under /run/secrets (hortix_secrets) or ${NAME} from the environment
+# (hortix_env). The environment the role sets wins over this file.
+{{ hortix_config | to_nice_yaml(indent=2, sort_keys=false) }}

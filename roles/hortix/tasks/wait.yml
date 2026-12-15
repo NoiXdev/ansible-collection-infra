@@ -1,0 +1,77 @@
+---
+# Waits until Hortix runs: a hub (or all-in-one) answers HTTP on its web
+# port; an agent keeps running without a restart.
+
+- name: Read the container of Hortix
+  ansible.builtin.command:
+    argv:
+      - docker
+      - ps
+      - --all
+      - --quiet
+      - --filter
+      - label=com.docker.compose.project={{ hortix_project }}
+      - --filter
+      - label=com.docker.compose.service=hortix
+  register: hortix_container
+  changed_when: false
+
+- name: Read the address of Hortix
+  ansible.builtin.command:
+    argv: [docker, inspect, -f, "{{ '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' }}", "{{ hortix_container.stdout }}"]
+  register: hortix_address
+  changed_when: false
+  when: hortix_has_hub | bool
+
+- name: Wait until the web interface answers
+  ansible.builtin.uri:
+    url: "http://{{ hortix_address.stdout.split() | first }}:8080/"
+    status_code: [200, 301, 302, 303, 307, 308, 401, 403, 404]
+    follow_redirects: none
+  register: hortix_answer
+  until: hortix_answer.status in [200, 301, 302, 303, 307, 308, 401, 403, 404]
+  retries: "{{ (hortix_start_timeout | int / 2) | round(0, 'ceil') | int }}"
+  delay: 2
+  failed_when: false
+  when: hortix_has_hub | bool
+
+- name: Wait until the agent keeps running
+  ansible.builtin.command:
+    argv: [docker, inspect, -f, "{{ '{{.State.Running}} {{.RestartCount}} {{.State.StartedAt}}' }}", "{{ hortix_container.stdout }}"]
+  register: hortix_agent_state
+  until: hortix_agent_state.stdout.startswith('true ')
+  retries: "{{ (hortix_start_timeout | int / 2) | round(0, 'ceil') | int }}"
+  delay: 2
+  changed_when: false
+  failed_when: false
+  when: not hortix_has_hub | bool
+
+- name: Give the agent time to fail
+  ansible.builtin.wait_for:
+    timeout: 10
+  when: not hortix_has_hub | bool
+
+- name: Read the agent again
+  ansible.builtin.command:
+    argv: [docker, inspect, -f, "{{ '{{.State.Running}} {{.RestartCount}} {{.State.StartedAt}}' }}", "{{ hortix_container.stdout }}"]
+  register: hortix_agent_again
+  changed_when: false
+  when: not hortix_has_hub | bool
+
+- name: Read the last log lines of Hortix
+  ansible.builtin.command:
+    argv: [docker, logs, --tail, "5", "{{ hortix_container.stdout }}"]
+  register: hortix_last_lines
+  changed_when: false
+  when: >-
+    (hortix_has_hub | bool and hortix_answer.status | default(-1) not in [200, 301, 302, 303, 307, 308, 401, 403, 404])
+    or (not hortix_has_hub | bool and (not hortix_agent_again.stdout.startswith('true ')
+        or hortix_agent_again.stdout != hortix_agent_state.stdout))
+
+- name: Fail when Hortix does not run
+  ansible.builtin.fail:
+    msg: >-
+      Hortix in {{ hortix_dir }} does not run within {{ hortix_start_timeout }}
+      seconds; its last log lines: {{ hortix_last_lines.stdout_lines | default([])
+      + hortix_last_lines.stderr_lines | default([]) }}
+  when: hortix_last_lines is not skipped
