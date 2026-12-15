@@ -89,6 +89,8 @@
       retries: "{{ (hortix_start_timeout | int / 2) | round(0, 'ceil') | int }}"
       delay: 2
       changed_when: false
+      # Still waiting at the end is a failure, explained below.
+      failed_when: false
 
     - name: Read the last log line of the agent
       ansible.builtin.command:
@@ -97,10 +99,11 @@
       changed_when: false
       when: hortix_enrollment.stdout != 'enrolled'
 
-    - name: Stop the agent that did not enroll
+    # Removed, not stopped: its configuration holds the token.
+    - name: Remove the agent that did not enroll
       community.docker.docker_compose_v2:
         project_src: "{{ hortix_dir }}"
-        state: stopped
+        state: absent
       when: hortix_enrollment.stdout != 'enrolled'
 
     - name: Fail when the agent does not enroll

@@ -22,11 +22,11 @@ Hortix is at release candidate `1.0.0-rc.1`; the role follows its releases.
 | `hortix_mode` | `all-in-one` | `hub`, `agent`, `all-in-one` or `standalone` |
 | `hortix_version` | `1.0.0-rc.1` | Hortix release, `X.Y.Z` or `X.Y.Z-pre`; no `latest`, no `v` |
 | `hortix_image` | `noixdev/hortix` | Image repository |
-| `hortix_dir` | `/opt/hortix` | The compose project: compose file, `hortix.yml`, `hortix.env` and `secrets/` (root, 0600) |
+| `hortix_dir` | `/opt/hortix` | The compose project: compose file, `config/hortix.yml`, `hortix.env` and `secrets/` (root, 0600) |
 | `hortix_project` | `hortix` | Compose project name; its data volume is `<project>-data` |
 | `hortix_config` | `{}` | Hortix's configuration file, in Hortix's schema (see below) |
 | `hortix_secrets` | `{}` | Name to value: each one the file `/run/secrets/<name>` in the container |
-| `hortix_env` | `{}` | Name to value: the container's environment, for `${NAME}` in `hortix_config` |
+| `hortix_env` | `{}` | Name to value: the container's environment, for `${NAME}` in `hortix_config`; not the `HORTIX_*` names the role sets |
 | `hortix_timezone` | `""` | Time zone of the schedules (all but hub); empty: `agent.timezone` of `hortix_config`, else UTC |
 | `hortix_start_timeout` | `120` | Seconds a start may take until a hub answers or an agent keeps running |
 | `hortix_secret_key` | required (hub, all-in-one) | 64 hex characters (`openssl rand -hex 32`); seals the hub's stored secrets, never changes |
@@ -124,12 +124,20 @@ hortix_env:
 ```
 
 The role passes its own settings (public addresses, agent name, hub address,
-time zone) through the environment, which wins over the file.
+time zone, secret key, enrollment token) through the environment, which wins
+over the file; `hortix_env` may not set those names (`HORTIX_SECRET_KEY`,
+`HORTIX_ENROLL_TOKEN`, `HORTIX_HUB_URL`, `HORTIX_AGENT_NAME`,
+`HORTIX_AGENT_TIMEZONE`, `HORTIX_HUB_GRPC_PUBLIC_ADDR`,
+`HORTIX_HUB_PUBLIC_URL`, `HORTIX_DATA_DIR`). Hortix keeps its data in the
+volume at `/var/lib/hortix`: `hub.data_dir` and `agent.data_dir` must be that
+or unset, and the role refuses anything else.
 
 Every run writes the files to a staging directory first and has the target
-version of Hortix check them (`hortix config validate`). A refused
-configuration, a secret still referred to but no longer set for example,
-stops the run with Hortix's message and leaves the installation as it was.
+version of Hortix check them (`hortix config validate` in a one-off
+container of the staged compose project, so with the same environment,
+secrets and files as the real one). A refused configuration, a secret still
+referred to but no longer set or an unknown time zone for example, stops
+the run with Hortix's message and leaves the installation as it was.
 
 ## Reload or restart
 
@@ -144,9 +152,10 @@ role compares the old and the new `hortix.yml`:
   `agent.timezone`;
 - an agent of a hub takes nothing on `SIGHUP` (its policy comes from the hub).
 
-Any other change, a changed secret file, the compose file or the
-environment recreates the container; the run names the settings that caused
-it. An agent's container stops with a grace period of two minutes, so a
+The run waits for Hortix to confirm a reload; one Hortix does not take fails
+the run, and the next run recreates the container. Any other change, a
+changed secret file, the compose file or the environment recreates the
+container; the run names the `hortix.yml` settings that caused it. An agent's container stops with a grace period of two minutes, so a
 running backup can start the application containers it stopped again.
 
 ## Web interface and gateway
@@ -173,8 +182,9 @@ An agent enrolls once, while it has no identity in its data volume:
 The token goes to `enroll.env` (root, 0600) for the first start only; once
 the agent has enrolled the file is removed and the container recreated
 without it. An agent that does not enroll in `hortix_start_timeout` seconds
-fails the run with the hub's address and its last log line and is stopped; a
-new token enrolls it on the next run. Tokens never appear in the output.
+fails the run with the hub's address and its last log line, and its
+container is removed (its configuration holds the token); a new token
+enrolls it on the next run. Tokens never appear in the output.
 
 ## Secret key and first admin
 

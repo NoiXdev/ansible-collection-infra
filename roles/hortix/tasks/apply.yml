@@ -28,10 +28,43 @@
          or hortix_restart_for | length > 0 else 'auto' }}
   register: hortix_started
 
+- name: Note the time before the reload
+  ansible.builtin.command:
+    argv: [date, +%s.%N]
+  register: hortix_reload_since
+  changed_when: false
+  when:
+    - hortix_changed.config | bool
+    - hortix_started is not changed
+
 - name: Reload the configuration of Hortix
   ansible.builtin.command:
     argv: [docker, compose, --project-directory, "{{ hortix_dir }}", kill, --signal, SIGHUP, hortix]
   changed_when: true
+  when: hortix_reload_since is not skipped
+
+# Hortix logs "config reloaded" when it took the file, and "config reload
+# failed" (hub) or "reload config failed" (standalone) when it keeps the
+# old one. A failed reload fails the run; restart-pending stays, so the
+# next run recreates Hortix.
+- name: Wait for the result of the reload
+  ansible.builtin.command:
+    argv: [docker, compose, --project-directory, "{{ hortix_dir }}", logs, --no-log-prefix, --since, "{{ hortix_reload_since.stdout }}", hortix]
+  register: hortix_reload_log
+  until: hortix_reload_log.stdout is search('config reloaded|config reload failed|reload config failed')
+  retries: "{{ (hortix_start_timeout | int / 2) | round(0, 'ceil') | int }}"
+  delay: 2
+  changed_when: false
+  failed_when: false
+  when: hortix_reload_since is not skipped
+
+- name: Fail when Hortix keeps its old configuration
+  ansible.builtin.fail:
+    msg: >-
+      Hortix in {{ hortix_dir }} did not take the new hortix.yml on reload:
+      {{ hortix_reload_log.stdout_lines | select('search', 'reload') | list | last
+         | default('no answer within ' ~ hortix_start_timeout ~ ' seconds') }}.
+      The next run recreates it.
   when:
-    - hortix_changed.config | bool
-    - hortix_started is not changed
+    - hortix_reload_since is not skipped
+    - hortix_reload_log.stdout is not search('config reloaded')

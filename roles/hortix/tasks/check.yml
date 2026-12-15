@@ -1,16 +1,28 @@
 ---
-# hortix config validate on the staged files, in a throwaway container of the
-# target version, before anything is replaced. A refused file stops the run
-# and leaves the installation as it was; then the staged files move in.
+# hortix config validate on the staged files before anything is replaced:
+# a one-off container of the staged compose file in the project itself (so
+# the data volume and network belong to it as on a normal start; a one-off
+# container leaves the running Hortix alone), reading the environment file,
+# the environment, the secrets and hortix.yml exactly as the real container
+# will. A refused file stops the run and leaves the installation as it was;
+# then the staged files move in.
 
 - name: Check the staged configuration with hortix config validate
   ansible.builtin.command:
-    argv: >-
-      {{ ['docker', 'run', '--rm', '--env-file', hortix_stage ~ '/hortix.env',
-          '-v', hortix_stage ~ '/hortix.yml:/etc/hortix/hortix.yml:ro']
-         + (hortix_secrets.keys() | sort
-            | map('regex_replace', '^(.*)$', '-v=' ~ hortix_stage ~ '/secrets/\1:/run/secrets/\1:ro') | list)
-         + [hortix_image ~ ':' ~ hortix_version, 'config', 'validate', '/etc/hortix/hortix.yml'] }}
+    argv:
+      - docker
+      - compose
+      - --project-directory
+      - "{{ hortix_stage }}"
+      - --project-name
+      - "{{ hortix_project }}"
+      - run
+      - --rm
+      - --no-deps
+      - hortix
+      - config
+      - validate
+      - /etc/hortix/hortix.yml
   register: hortix_validate
   changed_when: false
   failed_when: false
@@ -26,7 +38,8 @@
   ansible.builtin.fail:
     msg: >-
       Hortix refuses the configuration from hortix_config, hortix_secrets and
-      hortix_env ({{ (hortix_validate.stderr ~ ' ' ~ hortix_validate.stdout) | trim }}).
+      hortix_env ({{ (hortix_validate.stderr_lines + hortix_validate.stdout_lines)
+      | reject('search', '^ *(Container|Network|Volume) ') | join(' ') | trim }}).
       The installation in {{ hortix_dir }} is unchanged.
   when: hortix_validate.rc != 0
 
@@ -68,7 +81,7 @@
     directory_mode: "0700"
   loop:
     - {name: hortix.env, mode: "0600"}
-    - {name: hortix.yml, mode: "0644"}
+    - {name: config/, mode: "0644"}
     - {name: compose.yaml, mode: "0644"}
     - {name: secrets/, mode: "0600"}
   loop_control:

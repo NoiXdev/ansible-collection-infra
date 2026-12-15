@@ -72,6 +72,6 @@
   ansible.builtin.fail:
     msg: >-
       Hortix in {{ hortix_dir }} does not run within {{ hortix_start_timeout }}
-      seconds; its last log lines: {{ hortix_last_lines.stdout_lines | default([])
-      + hortix_last_lines.stderr_lines | default([]) }}
+      seconds; its last log lines: {{ (hortix_last_lines.stdout_lines | default([])
+      + hortix_last_lines.stderr_lines | default([])) | reject('search', 'setup_token') | list }}
   when: hortix_last_lines is not skipped

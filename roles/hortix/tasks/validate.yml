@@ -118,6 +118,33 @@
     - hortix_mode == 'agent'
     - hortix_enroll_hub | default('') | length > 0
 
+# Hortix keeps the hub's database and certificate authority, and an agent's
+# identity, in its data directory; the role mounts the data volume at
+# /var/lib/hortix. Anywhere else they would be lost with the container.
+- name: Check that Hortix keeps its data in the volume
+  ansible.builtin.assert:
+    that:
+      - ((hortix_config.get('hub') or {}).get('data_dir') or '/var/lib/hortix') == '/var/lib/hortix'
+      - ((hortix_config.get('agent') or {}).get('data_dir') or '/var/lib/hortix') == '/var/lib/hortix'
+      - "'HORTIX_DATA_DIR' not in hortix_env"
+    fail_msg: >-
+      hub.data_dir and agent.data_dir in hortix_config, and HORTIX_DATA_DIR
+      in hortix_env, must be /var/lib/hortix or not set: the role mounts the
+      data volume {{ hortix_volume }} there, and data anywhere else is lost
+      when the container is recreated. The role changes nothing.
+    quiet: true
+
+- name: Check that hortix_env leaves the role's own settings alone
+  ansible.builtin.assert:
+    that: hortix_env | list | intersect(hortix_role_env) | list | length == 0
+    fail_msg: >-
+      hortix_env sets {{ hortix_env | list | intersect(hortix_role_env) | list | join(', ') }},
+      which the role sets itself (hortix_secret_key, hortix_enroll_token,
+      hortix_hub_url, hortix_agent_name, hortix_timezone,
+      hortix_grpc_public_addr, hortix_public_url). Use those variables.
+      The role changes nothing.
+    quiet: true
+
 - name: Check the names of hortix_secrets and hortix_env
   ansible.builtin.assert:
     that:

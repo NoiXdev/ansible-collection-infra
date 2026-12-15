@@ -41,7 +41,8 @@ services:
       # Effectively root on this host.
       - /var/run/docker.sock:/var/run/docker.sock
 {% endif %}
-      - ./hortix.yml:/etc/hortix/hortix.yml:ro
+      # The directory, not the file: a reload reads the replaced file.
+      - ./config:/etc/hortix:ro
       - data:/var/lib/hortix
 {% if hortix_secrets | length > 0 %}
     secrets:

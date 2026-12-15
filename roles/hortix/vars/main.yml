@@ -7,7 +7,9 @@ hortix_command:
   all-in-one: all-in-one
   standalone: agent
 hortix_compose_file: "{{ hortix_dir }}/compose.yaml"
-hortix_config_file: "{{ hortix_dir }}/hortix.yml"
+# In a directory of its own, mounted as one: a file mounted alone stays the
+# old file once the role replaces it, and a reload would read that.
+hortix_config_file: "{{ hortix_dir }}/config/hortix.yml"
 # Mode 0600: the container's environment, hortix_env and the role's own.
 hortix_env_file: "{{ hortix_dir }}/hortix.env"
 hortix_secrets_dir: "{{ hortix_dir }}/secrets"
@@ -16,6 +18,16 @@ hortix_fingerprint_file: "{{ hortix_dir }}/.secret_key.sha256"
 # Mode 0600, only while an agent enrolls: HORTIX_ENROLL_TOKEN.
 hortix_enroll_file: "{{ hortix_dir }}/enroll.env"
 hortix_volume: "{{ hortix_project }}-data"
+# The environment the role sets itself; hortix_env may not set them.
+hortix_role_env:
+  - HORTIX_SECRET_KEY
+  - HORTIX_ENROLL_TOKEN
+  - HORTIX_DATA_DIR
+  - HORTIX_HUB_URL
+  - HORTIX_AGENT_NAME
+  - HORTIX_AGENT_TIMEZONE
+  - HORTIX_HUB_GRPC_PUBLIC_ADDR
+  - HORTIX_HUB_PUBLIC_URL
 hortix_has_hub: "{{ hortix_mode in ['hub', 'all-in-one'] }}"
 hortix_has_agent: "{{ hortix_mode != 'hub' }}"
 # Written before the files change and removed once Hortix runs on them.

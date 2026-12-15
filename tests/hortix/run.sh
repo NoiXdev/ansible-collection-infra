@@ -194,6 +194,10 @@ test_refusals() {
   refused "hortix_enroll_hub" -e hortix_mode=agent -e hortix_hub_url=hub.hortix.test:8443 \
     -e hortix_enroll_hub=nosuchhost
   refused "hortix_secrets" -e '{"hortix_secrets": {"Bad/Name": "bad-name-test-value"}}'
+  refused "hub.data_dir" -e '{"hortix_config": {"hub": {"data_dir": "/srv/hortix"}}}'
+  refused "agent.data_dir" -e '{"hortix_config": {"agent": {"data_dir": "/srv/hortix"}}}'
+  refused "HORTIX_DATA_DIR" -e '{"hortix_env": {"HORTIX_DATA_DIR": "/srv/hortix"}}'
+  refused "HORTIX_SECRET_KEY" -e '{"hortix_env": {"HORTIX_SECRET_KEY": "role-owned-name-test"}}'
 }
 
 # The ID of the Hortix container (stopped ones too), empty without one.
@@ -291,7 +295,7 @@ test_allinone() {
   expect_in_log "runs as all-in-one"
 
   # Files: no secret where it does not belong, the secret ones root 0600.
-  h cat "$app_dir/hortix.yml" >"$out/hortix.yml"
+  h cat "$app_dir/config/hortix.yml" >"$out/hortix.yml"
   expect_no_secrets "$out/hortix.yml" "hortix.yml"
   h cat "$app_dir/compose.yaml" >"$out/compose.yaml"
   expect_no_secrets "$out/compose.yaml" "compose.yaml"
@@ -378,22 +382,30 @@ test_apply() {
   role_converge -e "@$out/config-vars.json"
   wait_archive demo 240
 
-  # A policy change: reloaded, the container keeps running, backups go on.
+  # A policy change: reloaded, the container keeps running, and Hortix runs
+  # on the new schedule (once a year: no new archive in the next minutes).
   local before after
   before="$(cid_started)"
-  local archives
-  archives="$(aws_s3 s3 ls --recursive s3://hortix-test/ | grep -c /demo/)"
-  write_config_vars '*/1 * * * *'
+  write_config_vars '0 0 1 1 *'
   role_converge -e "@$out/config-vars.json"
   [ "$(cid_started)" = "$before" ] || fail "a policy change restarted Hortix"
   h docker logs "$(hortix_cid)" 2>&1 | grep -q 'config reloaded' || fail "Hortix did not reload its configuration"
+  h docker exec "$(hortix_cid)" cat /etc/hortix/hortix.yml | grep -qF '0 0 1 1 *' \
+    || fail "Hortix does not see the new hortix.yml after the reload"
   role_converge_unchanged -e "@$out/config-vars.json"
-  local _try
-  for _try in $(seq 1 48); do
-    [ "$(aws_s3 s3 ls --recursive s3://hortix-test/ | grep -c /demo/)" -gt "$archives" ] && break
-    sleep 5
-  done
-  [ "$(aws_s3 s3 ls --recursive s3://hortix-test/ | grep -c /demo/)" -gt "$archives" ] || fail "no new archive after the reload"
+  # A run that began before the reload may still finish.
+  sleep 20
+  local archives
+  archives="$(aws_s3 s3 ls --recursive s3://hortix-test/ | grep -c /demo/)"
+  sleep 75
+  [ "$(aws_s3 s3 ls --recursive s3://hortix-test/ | grep -c /demo/)" = "$archives" ] \
+    || fail "Hortix still backs up every minute after the reload"
+
+  # A time zone Hortix does not know: refused by hortix config validate with
+  # the role's environment, Hortix untouched.
+  role_converge_fails -e "@$out/config-vars.json" -e hortix_timezone=Mars/Base
+  expect_in_log "Hortix refuses the configuration"
+  [ "$(cid_started)" = "$before" ] || fail "the refused time zone touched Hortix"
 
   # An agent setting of all-in-one: recreated, the run names the key.
   python3 - "$out/config-vars.json" <<'PY'
@@ -605,6 +617,17 @@ test_agent() {
   agent_converge -e "hortix_enroll_token=$token"
   expect_enrolled
 
+  # A fresh agent host whose hub does not answer within the start timeout
+  # (an address that drops the connection): refused with the hub's address,
+  # the agent's container removed (it holds the token), enroll.env gone.
+  start_agent "$1"
+  token="$(hx token create --ttl 1h 2>/dev/null)"
+  secrets+=("$token")
+  agent_converge_fails -e "hortix_enroll_token=$token" -e hortix_hub_url=192.0.2.1:8443 -e hortix_start_timeout=6
+  grep -qF "192.0.2.1:8443" "$out/converge.log" || { cat "$out/converge.log" >&2; fail "the slow enrollment lacks the hub's address"; }
+  [ -z "$(agent_cid)" ] || fail "the container of the agent that did not enroll is left (its configuration holds the token)"
+  a test ! -e "$app_dir/enroll.env" || fail "enroll.env is left after the slow enrollment"
+
   docker rm -f -v "$agent" >/dev/null 2>&1 || true
   agent=
   remove_hortix
@@ -679,6 +702,8 @@ test_standalone() {
   role_converge -e "@$out/standalone-vars.json"
   [ "$(cid_started)" = "$before" ] || fail "a target change restarted the standalone agent"
   h docker logs "$(hortix_cid)" 2>&1 | grep -q 'config reloaded' || fail "the standalone agent did not reload"
+  h docker exec "$(hortix_cid)" cat /etc/hortix/hortix.yml | grep -qF 'Test S3 renamed' \
+    || fail "the standalone agent does not see the new hortix.yml after the reload"
   role_converge_unchanged -e "@$out/standalone-vars.json"
 
   # agent.discovery_interval: recreated, the run names the key.

@@ -8,9 +8,11 @@
   (`noixdev/hortix`), `hortix_dir` (`/opt/hortix`), `hortix_project` (`hortix`, data volume
   `<project>-data`). `hortix_config` (`{}`) is Hortix's configuration file as it is, with secrets
   only as files of `hortix_secrets` (`{}`, `/run/secrets/<name>`) or `${NAME}` from `hortix_env`
-  (`{}`); every run has Hortix validate the files before they replace the installed ones. Changes
-  Hortix takes over running are reloaded (`SIGHUP`), others recreate the container and the run
-  names them; agents stop with a two-minute grace period. `hortix_timezone` (`""`),
+  (`{}`, not the `HORTIX_*` names the role sets); every run has Hortix validate the staged files,
+  with the same environment and secrets, before they replace the installed ones. `hub.data_dir`
+  and `agent.data_dir` other than `/var/lib/hortix` (the data volume) are refused. Changes Hortix
+  takes over running are reloaded (`SIGHUP`, and the run waits for Hortix to confirm it), others
+  recreate the container and the run names them; agents stop with a two-minute grace period. `hortix_timezone` (`""`),
   `hortix_start_timeout` (`120`). Hub and all-in-one: `hortix_secret_key` (required, 64 hex; a
   changed key is refused, checked against a recorded fingerprint or the hub's data),
   `hortix_host` (`""`), `hortix_traefik_network` (`proxy`), `hortix_traefik_entrypoint`
