@@ -1,0 +1,37 @@
+---
+# Brings Hortix to the installed files. A changed compose file or
+# environment recreates it (Compose sees both); changed secret files, a
+# pending restart or a setting Hortix reads only on start
+# (hortix_restart_keys) recreate it too. A change of hortix.yml that Hortix
+# can take over running is reloaded (SIGHUP): no restart, no interrupted
+# backup. A recreate gives a running backup the stop grace period.
+
+- name: Find the changed settings Hortix reads only on start
+  ansible.builtin.set_fact:
+    hortix_restart_for: >-
+      {{ (hortix_old_config | noixdev.infra.hortix_restart_keys(hortix_config, hortix_mode))
+         if hortix_state != 'install' and hortix_changed.config | bool else [] }}
+
+- name: Name the settings that restart Hortix
+  ansible.builtin.debug:
+    msg: "Hortix restarts to apply {{ hortix_restart_for | join(', ') }}."
+  when: hortix_restart_for | length > 0
+
+- name: Start Hortix
+  community.docker.docker_compose_v2:
+    project_src: "{{ hortix_dir }}"
+    state: present
+    pull: missing
+    remove_orphans: true
+    recreate: >-
+      {{ 'always' if hortix_changed.secrets | bool or hortix_restart_read.stat.exists
+         or hortix_restart_for | length > 0 else 'auto' }}
+  register: hortix_started
+
+- name: Reload the configuration of Hortix
+  ansible.builtin.command:
+    argv: [docker, compose, --project-directory, "{{ hortix_dir }}", kill, --signal, SIGHUP, hortix]
+  changed_when: true
+  when:
+    - hortix_changed.config | bool
+    - hortix_started is not changed

@@ -12,6 +12,14 @@
 #             setup token and the role says where
 #   hub       hub mode: the gateway on 127.0.0.1:8443, no Docker socket, no
 #             stop grace period, the web interface through Traefik
+#   apply     a policy change reloaded (same container, backups go on), an
+#             agent setting and a changed secret file recreate Hortix, a
+#             secret still referenced but removed refused by hortix config
+#             validate with everything left as it was, a changed secret key
+#             refused; without the recorded fingerprint the right key adopted
+#             and a wrong one refused
+#   update    1.0.0-rc.0 (the default re-tagged) updated to the default with
+#             the hub's data kept; a lower version refused
 # Each scenario but refusals removes its installation at the end.
 # Every converge runs at -v, and its output must not hold a test secret.
 #
@@ -324,10 +332,141 @@ test_hub() {
   remove_hortix
 }
 
+# cid_started: "<container ID> <start time>" of the Hortix container.
+cid_started() {
+  h docker inspect -f '{{.Id}} {{.State.StartedAt}}' "$(hortix_cid)"
+}
+# hx <args...>: the hortix command in the running container.
+hx() { h docker exec "$(hortix_cid)" hortix "$@"; }
+# write_secret_vars <file> <secret_key> <s3_secret> [admin_password]: the
+# role's secrets with other values (an admin password left out when empty).
+write_secret_vars() {
+  (
+    umask 077
+    env "KEY=$2" "S3=$3" "ADMIN=${4:-}" python3 -c '
+import json, os
+secrets = {"s3_secret": os.environ["S3"]}
+if os.environ["ADMIN"]:
+    secrets["admin_password"] = os.environ["ADMIN"]
+print(json.dumps({"hortix_secret_key": os.environ["KEY"], "hortix_secrets": secrets}))' >"$1"
+  )
+}
+
+test_apply() {
+  echo "== apply (ubuntu $1)"
+  start_s3
+  start_demo
+  write_config_vars
+  role_converge -e "@$out/config-vars.json"
+  wait_archive demo 240
+
+  # A policy change: reloaded, the container keeps running, backups go on.
+  local before after
+  before="$(cid_started)"
+  local archives
+  archives="$(aws_s3 s3 ls --recursive s3://hortix-test/ | grep -c /demo/)"
+  write_config_vars '*/1 * * * *'
+  role_converge -e "@$out/config-vars.json"
+  [ "$(cid_started)" = "$before" ] || fail "a policy change restarted Hortix"
+  h docker logs "$(hortix_cid)" 2>&1 | grep -q 'config reloaded' || fail "Hortix did not reload its configuration"
+  role_converge_unchanged -e "@$out/config-vars.json"
+  local _try
+  for _try in $(seq 1 48); do
+    [ "$(aws_s3 s3 ls --recursive s3://hortix-test/ | grep -c /demo/)" -gt "$archives" ] && break
+    sleep 5
+  done
+  [ "$(aws_s3 s3 ls --recursive s3://hortix-test/ | grep -c /demo/)" -gt "$archives" ] || fail "no new archive after the reload"
+
+  # An agent setting of all-in-one: recreated, the run names the key.
+  python3 - "$out/config-vars.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["hortix_config"]["agent"] = {"discovery_interval": "30s"}
+json.dump(d, open(p, "w"))
+PY
+  before="$(cid_started)"
+  role_converge -e "@$out/config-vars.json"
+  expect_in_log "agent.discovery_interval"
+  after="$(cid_started)"
+  [ "$after" != "$before" ] || fail "a change of agent.discovery_interval did not recreate Hortix"
+  role_converge_unchanged -e "@$out/config-vars.json"
+
+  # A changed secret file: recreated.
+  local admin_new
+  admin_new="$(openssl rand -hex 16)"
+  secrets+=("$admin_new")
+  write_secret_vars "$out/secret-vars.json" "$secret_key" "$s3_secret" "$admin_new"
+  before="$(cid_started)"
+  role_converge -e "@$out/config-vars.json" -e "@$out/secret-vars.json"
+  [ "$(cid_started)" != "$before" ] || fail "a changed secret did not recreate Hortix"
+  role_converge_unchanged -e "@$out/config-vars.json" -e "@$out/secret-vars.json"
+
+  # A secret removed while hortix.yml still refers to it: Hortix refuses the
+  # files, which stay as they were, and Hortix keeps running.
+  write_secret_vars "$out/secret-vars-short.json" "$secret_key" "$s3_secret"
+  before="$(cid_started)"
+  role_converge_fails -e "@$out/config-vars.json" -e "@$out/secret-vars-short.json"
+  expect_in_log "Hortix refuses the configuration"
+  expect_in_log "admin_password"
+  [ "$(cid_started)" = "$before" ] || fail "the refused configuration touched Hortix"
+  h test -e "$app_dir/secrets/admin_password" || fail "the refused configuration removed a secret file"
+  h test ! -e "$app_dir/.stage" || fail "the refused configuration left the staging directory"
+
+  # A changed secret key: refused before any change.
+  local other_key
+  other_key="$(openssl rand -hex 32)"
+  secrets+=("$other_key")
+  write_secret_vars "$out/secret-vars-key.json" "$other_key" "$s3_secret" "$admin_new"
+  role_converge_fails -e "@$out/config-vars.json" -e "@$out/secret-vars-key.json"
+  expect_in_log "hortix_secret_key"
+  [ "$(cid_started)" = "$before" ] || fail "the changed key touched Hortix"
+
+  # Without the recorded fingerprint: the right key is adopted, a wrong one
+  # refused before any change.
+  h rm "$app_dir/.secret_key.sha256"
+  role_converge_fails -e "@$out/config-vars.json" -e "@$out/secret-vars-key.json"
+  expect_in_log "hortix_secret_key"
+  h test ! -e "$app_dir/.secret_key.sha256" || fail "a wrong key was recorded"
+  [ "$(cid_started)" = "$before" ] || fail "the wrong key touched Hortix"
+  role_converge -e "@$out/config-vars.json" -e "@$out/secret-vars.json"
+  h test -e "$app_dir/.secret_key.sha256" || fail "the right key was not recorded"
+  [ "$(cid_started)" = "$before" ] || fail "adopting the key restarted Hortix"
+  role_converge_unchanged -e "@$out/config-vars.json" -e "@$out/secret-vars.json"
+
+  h docker rm -f demo >/dev/null
+  remove_hortix
+}
+
+test_update() {
+  echo "== update (ubuntu $1)"
+  h docker pull -q "noixdev/hortix:$version" >/dev/null
+  h docker tag "noixdev/hortix:$version" noixdev/hortix:1.0.0-rc.0
+  role_converge -e hortix_version=1.0.0-rc.0
+  grep -q 'image: noixdev/hortix:1.0.0-rc.0' <(h cat "$app_dir/compose.yaml") || fail "not installed as 1.0.0-rc.0"
+  # Data in the hub's database that must survive the update.
+  local token_id
+  token_id="$(hx token create --ttl 1h 2>/dev/null >/dev/null; hx token list | awk 'NR == 2 {print $1}')"
+  [ -n "$token_id" ] || fail "no token in the hub before the update"
+
+  role_converge
+  grep -q "image: noixdev/hortix:$version" <(h cat "$app_dir/compose.yaml") || fail "not updated to $version"
+  [ "$(h docker inspect -f '{{.Config.Image}}' "$(hortix_cid)")" = "noixdev/hortix:$version" ] || fail "the container does not run $version"
+  hx token list | grep -q "$token_id" || fail "the hub's data did not survive the update"
+  role_converge_unchanged
+
+  # A lower version: refused, nothing changed.
+  role_converge_fails -e hortix_version=1.0.0-rc.0
+  expect_in_log "1.0.0-rc.0"
+  expect_in_log "$version"
+  grep -q "image: noixdev/hortix:$version" <(h cat "$app_dir/compose.yaml") || fail "the downgrade changed the compose file"
+  remove_hortix
+}
+
 # All scenarios by default; NOIXDEV_INFRA_HORTIX_TESTS="refusals" runs only
 # these. A new scenario is a test_<name> function and one line in the case
 # below.
-all_scenarios="refusals allinone hub"
+all_scenarios="refusals allinone hub apply update"
 scenarios="${NOIXDEV_INFRA_HORTIX_TESTS:-$all_scenarios}"
 for ubuntu in $releases; do
   out="$tests/output/hortix-$ubuntu"
@@ -338,6 +477,8 @@ for ubuntu in $releases; do
       refusals) test_refusals "$ubuntu" ;;
       allinone) test_allinone "$ubuntu" ;;
       hub) test_hub "$ubuntu" ;;
+      apply) test_apply "$ubuntu" ;;
+      update) test_update "$ubuntu" ;;
       *) fail "unknown scenario $scenario ($all_scenarios)" ;;
     esac
   done

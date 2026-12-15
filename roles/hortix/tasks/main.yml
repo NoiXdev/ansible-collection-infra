@@ -11,6 +11,10 @@
 - name: Read the installation
   ansible.builtin.include_tasks: state.yml
 
+- name: Check the secret key
+  ansible.builtin.include_tasks: keycheck.yml
+  when: hortix_has_hub | bool
+
 # A new agent enrolls once, with a token given or made on hortix_enroll_hub.
 - name: Check that a new agent can enroll
   ansible.builtin.assert:
@@ -33,8 +37,8 @@
   ansible.builtin.include_tasks: check.yml
   when: not ansible_check_mode
 
-- name: Start Hortix
-  ansible.builtin.include_tasks: start.yml
+- name: Bring Hortix to the files
+  ansible.builtin.include_tasks: apply.yml
   when: not ansible_check_mode
 
 - name: Wait until Hortix runs

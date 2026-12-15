@@ -1,6 +1,7 @@
 ---
 # Reads the installation: the version in the compose file, whether a run
 # left a restart pending, and the recorded fingerprint of the secret key.
+# A lower version than the installed one is refused.
 
 - name: Read the compose file
   ansible.builtin.slurp:
@@ -31,3 +32,14 @@
     hortix_state: >-
       {{ 'install' if hortix_installed_version | length == 0
          else ('update' if hortix_installed_version != hortix_version | string else 'present') }}
+
+- name: Refuse a lower version
+  ansible.builtin.assert:
+    that: not (hortix_installed_version is version(hortix_version | string, '>', version_type='semver'))
+    fail_msg: >-
+      Hortix {{ hortix_installed_version }} is installed in {{ hortix_dir }}
+      and hortix_version {{ hortix_version }} is lower. Hortix does not go
+      back to an older version (its data may already be migrated). The role
+      changes nothing.
+    quiet: true
+  when: hortix_state == 'update'

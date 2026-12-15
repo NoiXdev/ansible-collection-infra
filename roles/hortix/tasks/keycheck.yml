@@ -1,0 +1,64 @@
+---
+# A hub keeps its data sealed with hortix_secret_key: a changed key cannot
+# open it. The key is checked against the fingerprint recorded by the last
+# run; without one (an installation the role did not set up, or the file
+# lost) against the hub's data itself, in a throwaway container that opens
+# the sealed certificate authority with it. Both before anything changes.
+
+- name: Check the secret key against the recorded fingerprint
+  ansible.builtin.assert:
+    that: >-
+      (hortix_fingerprint_read.content | b64decode | trim)
+      == (hortix_secret_key | lower | hash('sha256'))
+    fail_msg: >-
+      hortix_secret_key is not the key this hub was set up with (its
+      fingerprint in {{ hortix_fingerprint_file }} differs). The hub's data
+      is sealed with the old key and a new one cannot open it. The role
+      changes nothing.
+    quiet: true
+  when: hortix_fingerprint_read.content is defined
+
+- name: Read the data volume
+  ansible.builtin.command:
+    argv: [docker, volume, inspect, "{{ hortix_volume }}"]
+  register: hortix_volume_read
+  changed_when: false
+  failed_when: false
+  when: hortix_fingerprint_read.content is not defined
+
+# token create is the cheapest command that opens the sealed certificate
+# authority; it leaves a token that expires after a second.
+- name: Check the secret key against the hub's data
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - --rm
+      - --env=HORTIX_SECRET_KEY
+      - --volume={{ hortix_volume }}:/var/lib/hortix
+      - "{{ hortix_image }}:{{ hortix_installed_version if hortix_installed_version | length > 0 else hortix_version }}"
+      - token
+      - create
+      - --max-uses=1
+      - --ttl=1s
+  environment:
+    HORTIX_SECRET_KEY: "{{ hortix_secret_key }}"
+  register: hortix_key_check
+  changed_when: false
+  failed_when: false
+  # Its output is a token.
+  no_log: true
+  when:
+    - hortix_fingerprint_read.content is not defined
+    - hortix_volume_read.rc | default(1) == 0
+
+- name: Fail when the secret key does not open the hub's data
+  ansible.builtin.fail:
+    msg: >-
+      hortix_secret_key does not open the data of this hub (volume
+      {{ hortix_volume }}: {{ hortix_key_check.stderr_lines | default(['']) | last }}).
+      The data is sealed with the key the hub was set up with. The role
+      changes nothing.
+  when:
+    - hortix_key_check.rc is defined
+    - hortix_key_check.rc != 0
