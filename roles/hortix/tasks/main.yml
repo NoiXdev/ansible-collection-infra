@@ -1,0 +1,29 @@
+---
+# Docker comes from the playbook (the docker role or Docker's own packages),
+# not from a role dependency; fail early and clearly when it is missing.
+- name: Check for Docker
+  ansible.builtin.include_role:
+    name: noixdev.infra.docker_check
+
+- name: Check the settings
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Read whether an agent is installed
+  ansible.builtin.stat:
+    path: "{{ hortix_compose_file }}"
+  register: hortix_compose_stat
+  when: hortix_mode == 'agent'
+
+# A new agent enrolls once, with a token given or made on hortix_enroll_hub.
+- name: Check that a new agent can enroll
+  ansible.builtin.assert:
+    that: >-
+      hortix_compose_stat.stat.exists
+      or hortix_enroll_token | default('') | length > 0
+      or hortix_enroll_hub | default('') | length > 0
+    fail_msg: >-
+      This agent has not enrolled yet: set hortix_enroll_token (hortix token
+      create on the hub) or hortix_enroll_hub (the hub's host in this
+      inventory, where the role creates a token). The role changes nothing.
+    quiet: true
+  when: hortix_mode == 'agent'

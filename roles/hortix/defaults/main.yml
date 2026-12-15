@@ -1,0 +1,71 @@
+---
+# hub: web interface and API, plus the gateway the agents of other hosts
+# dial; agent: backs up this host's labelled containers for a hub;
+# all-in-one: a hub with an agent for this host in one container;
+# standalone: an agent without a hub, everything from hortix_config.
+hortix_mode: all-in-one
+# renovate: datasource=docker depName=noixdev/hortix
+hortix_version: 1.0.0-rc.1
+hortix_image: noixdev/hortix
+hortix_dir: /opt/hortix
+# The compose project; its data volume is <project>-data.
+hortix_project: hortix
+
+# Hortix's own configuration file (hortix.yml), in Hortix's schema: targets,
+# policies, notifications, users, credentials, encryption, agent and hub
+# settings. Written as it is; no secret may appear literally: refer to
+# hortix_secrets with <field>_file: /run/secrets/<name>, or to hortix_env
+# with ${NAME}. Settings the role passes through the environment (below)
+# win over the file.
+hortix_config: {}
+# name -> value: each one a file the container sees as /run/secrets/<name>.
+hortix_secrets: {}
+# name -> value: the container's environment, for ${NAME} in hortix_config.
+hortix_env: {}
+# Time zone of the cron schedules (agent, all-in-one, standalone). Empty: not
+# set, so agent.timezone in hortix_config applies, else UTC.
+hortix_timezone: ""
+# Seconds a start may take until Hortix answers (hub) or keeps running (agent).
+hortix_start_timeout: 120
+
+# hub and all-in-one: the key that seals every secret the hub stores (64 hex
+# characters, openssl rand -hex 32). Required; never change it once the hub
+# runs: the role refuses a changed key.
+hortix_secret_key: ""
+# hub and all-in-one: the web interface through Traefik at this host name.
+# Empty: no route.
+hortix_host: ""
+hortix_traefik_network: proxy
+# Required with hortix_host: the entrypoint, for example one only a VPN reaches.
+hortix_traefik_entrypoint: ""
+# Traefik middlewares of the route, joined with commas into its label.
+hortix_traefik_middlewares: []
+# The name of the Traefik router and service.
+hortix_traefik_name: "{{ hortix_project }}"
+# The address browsers use; with https the session cookie is Secure. Empty
+# without hortix_host: plain http.
+hortix_public_url: "{{ 'https://' ~ hortix_host if hortix_host | length > 0 else '' }}"
+# Host addresses the web interface (8080 in the container) is published on,
+# like portainer_bind: an address (host port 8080) or address:port, an IPv6
+# address in brackets; for example 127.0.0.1 for an SSH tunnel.
+hortix_bind: []
+# Host addresses the agent gateway (8443 in the container, gRPC with
+# Hortix's own CA and mutual TLS) is published on, for example the VPN
+# address; an address (host port 8443) or address:port. Required for a hub;
+# on all-in-one only when agents of other hosts connect. Never behind a
+# TLS-terminating proxy.
+hortix_grpc_bind: []
+# What remote agents dial (host:8443); the hub's server certificate names
+# this host. Required with hortix_grpc_bind.
+hortix_grpc_public_addr: ""
+
+# agent and standalone: how the hub lists this host.
+hortix_agent_name: "{{ inventory_hostname }}"
+# agent: the hub's gateway (its hortix_grpc_public_addr).
+hortix_hub_url: ""
+# agent: an enrollment token (hortix token create on the hub), used once
+# while the agent has no identity.
+hortix_enroll_token: ""
+# agent: a hub or all-in-one host of this inventory, managed by this role;
+# without a token the role creates one there for the first start.
+hortix_enroll_hub: ""

@@ -1,0 +1,21 @@
+---
+# Test-only values; nothing here is a secret. run.sh generates the secret
+# key, the S3 secret and the admin password of each run (role-vars.json).
+traefik_dir: /opt/traefik
+# Plain HTTP on the test host's loopback: web on port 80 and internal on 8081,
+# as an entrypoint that only a VPN reaches would be.
+traefik_entrypoints:
+  - name: web
+    port: 80
+    bind: [127.0.0.1]
+    as_default: true
+  - name: internal
+    port: 8081
+    bind: [127.0.0.1]
+traefik_acme_email: acme@example.test
+traefik_acme_challenge: http
+traefik_acme_http_entrypoint: web
+traefik_acme_ca_server: https://127.0.0.1:9/directory
+
+hortix_host: hortix.test
+hortix_traefik_entrypoint: internal

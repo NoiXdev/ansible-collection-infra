@@ -1,0 +1,132 @@
+---
+# Every refusal that needs no state of the host. Each one changes nothing,
+# and no message quotes a secret.
+
+- name: Check hortix_mode
+  ansible.builtin.assert:
+    that: hortix_mode in hortix_modes
+    fail_msg: >-
+      hortix_mode {{ hortix_mode }} is not a mode of the role: use one of
+      {{ hortix_modes | join(', ') }}. The role changes nothing.
+    quiet: true
+
+- name: Check hortix_version
+  ansible.builtin.assert:
+    that: hortix_version | string is match('^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$')
+    fail_msg: >-
+      hortix_version {{ hortix_version }} is not a release tag of
+      {{ hortix_image }}: it must look like 1.2.3 or 1.2.3-rc.1, without a
+      leading v (no latest). The role changes nothing.
+    quiet: true
+
+- name: Check that hortix_secret_key is set
+  ansible.builtin.assert:
+    that: hortix_secret_key | default('') | string is match('^[0-9a-fA-F]{64}$')
+    fail_msg: >-
+      hortix_secret_key is required for a hub and all-in-one and must be 64
+      hex characters (openssl rand -hex 32); keep it in a vault and never
+      change it. The value is not shown. The role changes nothing.
+    quiet: true
+  when: hortix_has_hub | bool
+
+- name: Check the Traefik route
+  ansible.builtin.assert:
+    that: hortix_traefik_entrypoint | default('') | length > 0
+    fail_msg: >-
+      hortix_traefik_entrypoint is required with hortix_host: the entrypoint
+      the web interface is reached on, for example one only a VPN reaches.
+      The role changes nothing.
+    quiet: true
+  when:
+    - hortix_has_hub | bool
+    - hortix_host | default('') | length > 0
+
+- name: Check the published addresses
+  ansible.builtin.assert:
+    that: >-
+      (hortix_bind + hortix_grpc_bind)
+      | reject('match', '^(\[[0-9A-Fa-f:.]+\]|[0-9.]+)(:[0-9]{1,5})?$')
+      | list | length == 0
+    fail_msg: >-
+      hortix_bind and hortix_grpc_bind take IP addresses, each optionally
+      with :port (an IPv6 address in brackets): {{ (hortix_bind +
+      hortix_grpc_bind) | join(', ') }}. The role changes nothing.
+    quiet: true
+
+- name: Check that a hub publishes its agent gateway
+  ansible.builtin.assert:
+    that: hortix_grpc_bind | length > 0
+    fail_msg: >-
+      hortix_grpc_bind is required for a hub: the addresses its agent gateway
+      (gRPC, port 8443) is published on, for example the VPN address. The
+      role changes nothing.
+    quiet: true
+  when: hortix_mode == 'hub'
+
+- name: Check hortix_grpc_public_addr
+  ansible.builtin.assert:
+    that: hortix_grpc_public_addr | default('') | string is match('^[A-Za-z0-9.\[\]:-]+:[0-9]{1,5}$')
+    fail_msg: >-
+      hortix_grpc_public_addr is required with hortix_grpc_bind (and for a
+      hub): what the agents of other hosts dial, as host:port; the hub's
+      server certificate names this host. The role changes nothing.
+    quiet: true
+  when:
+    - hortix_has_hub | bool
+    - hortix_mode == 'hub' or hortix_grpc_bind | length > 0
+
+- name: Check hortix_hub_url of an agent
+  ansible.builtin.assert:
+    that: hortix_hub_url | default('') | string is match('^[A-Za-z0-9.\[\]:-]+:[0-9]{1,5}$')
+    fail_msg: >-
+      hortix_hub_url is required for an agent: the hub's gateway as host:port
+      (the hub's hortix_grpc_public_addr). The role changes nothing.
+    quiet: true
+  when: hortix_mode == 'agent'
+
+- name: Check that a standalone agent has no hub
+  ansible.builtin.assert:
+    that: hortix_hub_url | default('') | length == 0
+    fail_msg: >-
+      hortix_hub_url must be empty for a standalone agent, which runs
+      without a hub; use hortix_mode agent to connect to one. The role
+      changes nothing.
+    quiet: true
+  when: hortix_mode == 'standalone'
+
+- name: Check that a standalone agent can encrypt
+  ansible.builtin.assert:
+    that: >-
+      ((hortix_config.encryption | default({})).recipients | default([])) | length > 0
+    fail_msg: >-
+      A standalone agent needs at least one key in
+      hortix_config.encryption.recipients (an age recipient from hortix
+      keygen): without a hub there is no other key its archives are
+      encrypted to. The role changes nothing.
+    quiet: true
+  when: hortix_mode == 'standalone'
+
+- name: Check hortix_enroll_hub
+  ansible.builtin.assert:
+    that: hortix_enroll_hub in groups['all']
+    fail_msg: >-
+      hortix_enroll_hub {{ hortix_enroll_hub }} is not a host of this
+      inventory: it must name the hub or all-in-one host the role creates an
+      enrollment token on. The role changes nothing.
+    quiet: true
+  when:
+    - hortix_mode == 'agent'
+    - hortix_enroll_hub | default('') | length > 0
+
+- name: Check the names of hortix_secrets and hortix_env
+  ansible.builtin.assert:
+    that:
+      - hortix_secrets | dict2items | map(attribute='key') | reject('match', '^[a-z0-9][a-z0-9_.-]*$') | list | length == 0
+      - hortix_env | dict2items | map(attribute='key') | reject('match', '^[A-Za-z_][A-Za-z0-9_]*$') | list | length == 0
+    fail_msg: >-
+      hortix_secrets takes names of a-z, 0-9, _ . - (each a file
+      /run/secrets/<name>), hortix_env names of A-Z, a-z, 0-9 and _ (each an
+      environment variable): {{ (hortix_secrets.keys() | list) +
+      (hortix_env.keys() | list) }}. The values are not shown. The role
+      changes nothing.
+    quiet: true

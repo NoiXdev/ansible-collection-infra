@@ -1,0 +1,20 @@
+---
+hortix_modes: [hub, agent, all-in-one, standalone]
+# The command of the image per mode.
+hortix_command:
+  hub: hub
+  agent: agent
+  all-in-one: all-in-one
+  standalone: agent
+hortix_compose_file: "{{ hortix_dir }}/compose.yaml"
+hortix_config_file: "{{ hortix_dir }}/hortix.yml"
+# Mode 0600: the container's environment, hortix_env and the role's own.
+hortix_env_file: "{{ hortix_dir }}/hortix.env"
+hortix_secrets_dir: "{{ hortix_dir }}/secrets"
+# SHA-256 of hortix_secret_key, to refuse a changed key.
+hortix_fingerprint_file: "{{ hortix_dir }}/.secret_key.sha256"
+# Mode 0600, only while an agent enrolls: HORTIX_ENROLL_TOKEN.
+hortix_enroll_file: "{{ hortix_dir }}/enroll.env"
+hortix_volume: "{{ hortix_project }}-data"
+hortix_has_hub: "{{ hortix_mode in ['hub', 'all-in-one'] }}"
+hortix_has_agent: "{{ hortix_mode != 'hub' }}"

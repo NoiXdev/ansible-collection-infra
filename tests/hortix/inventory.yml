@@ -1,0 +1,9 @@
+---
+# hortixhost is the test host of every scenario; agenthost is a second test
+# host, used by the agent scenario only (run.sh passes agent_host then).
+all:
+  hosts:
+    hortixhost:
+      ansible_connection: community.docker.docker
+      ansible_host: "{{ test_host }}"
+      ansible_python_interpreter: /usr/bin/python3

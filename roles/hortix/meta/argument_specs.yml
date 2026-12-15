@@ -1,0 +1,96 @@
+---
+argument_specs:
+  main:
+    short_description: Hortix backups of labelled Docker containers as hub, agent, all-in-one or standalone agent
+    # The required settings are not required here: the role's own checks
+    # name them per mode when they are missing.
+    options:
+      hortix_mode:
+        type: str
+        choices: [hub, agent, all-in-one, standalone]
+        description: >-
+          hub (web interface, API and agent gateway), agent (for a hub),
+          all-in-one (a hub with an agent for this host) or standalone (an
+          agent without a hub).
+      hortix_version:
+        type: str
+        description: Image tag, 1.2.3 or 1.2.3-rc.1 (no leading v, no latest); never lower than the running one.
+      hortix_image:
+        type: str
+        description: Image without its tag.
+      hortix_dir:
+        type: path
+        description: Directory of the compose project (compose.yaml, hortix.yml, hortix.env, secrets/).
+      hortix_project:
+        type: str
+        description: Compose project name; the data volume is <project>-data.
+      hortix_config:
+        type: dict
+        description: >-
+          Hortix's configuration file (hortix.yml) in Hortix's own schema,
+          written as it is. Secrets only as <field>_file to hortix_secrets or
+          ${NAME} to hortix_env. A change Hortix applies on a reload is
+          reloaded; any other recreates the container.
+      hortix_secrets:
+        type: dict
+        no_log: true
+        description: Name to value; each is /run/secrets/<name> in the container (names a-z, 0-9, _ . -).
+      hortix_env:
+        type: dict
+        no_log: true
+        description: Name to value; the container's environment, for ${NAME} in hortix_config.
+      hortix_timezone:
+        type: str
+        description: Time zone of the cron schedules; empty leaves agent.timezone of hortix_config (else UTC).
+      hortix_start_timeout:
+        type: int
+        description: Seconds a start may take until Hortix answers (hub) or keeps running (agent).
+      hortix_secret_key:
+        type: str
+        no_log: true
+        description: hub and all-in-one, required. 64 hex characters that seal the hub's stored secrets; never changed once the hub runs.
+      hortix_host:
+        type: str
+        description: hub and all-in-one. Host name of the web interface's Traefik route; empty for none.
+      hortix_traefik_network:
+        type: str
+        description: Docker network shared with Traefik.
+      hortix_traefik_entrypoint:
+        type: str
+        description: Entrypoint of the route; required with hortix_host.
+      hortix_traefik_middlewares:
+        type: list
+        elements: str
+        description: Traefik middlewares of the route.
+      hortix_traefik_name:
+        type: str
+        description: Name of the Traefik router and service.
+      hortix_public_url:
+        type: str
+        description: The address browsers use (https makes the session cookie Secure); defaults to https://<hortix_host>.
+      hortix_bind:
+        type: list
+        elements: str
+        description: Addresses (or address:port) the web interface is published on; default port 8080.
+      hortix_grpc_bind:
+        type: list
+        elements: str
+        description: >-
+          Addresses (or address:port) the agent gateway is published on;
+          default port 8443. Required for a hub. Never behind TLS termination.
+      hortix_grpc_public_addr:
+        type: str
+        description: What remote agents dial (host:port); required with hortix_grpc_bind and for a hub.
+      hortix_agent_name:
+        type: str
+        description: agent and standalone. How the hub lists this host.
+      hortix_hub_url:
+        type: str
+        description: agent, required. The hub's gateway (host:port).
+      hortix_enroll_token:
+        type: str
+        no_log: true
+        description: agent. Enrollment token, used once while the agent has no identity.
+      hortix_enroll_hub:
+        type: str
+        description: agent. Inventory host of a hub (or all-in-one) where the role creates the enrollment token.
