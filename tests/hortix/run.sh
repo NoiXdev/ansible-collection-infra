@@ -28,6 +28,12 @@
 #             hortix_enroll_token enrolls; an expired token fails with the
 #             hub's address and the agent's last log line, a fresh one
 #             enrolls; no token in any output
+#   standalone  a standalone agent with a key from hortix keygen: no ports, the
+#             Docker socket, an archive the identity opens (hortix archive
+#             inspect); a changed target reloaded, agent.discovery_interval
+#             recreates it
+#   check_mode  --check on a fresh host and on an installed one with a
+#             changed policy: no error, nothing written, no container touched
 # Each scenario but refusals removes its installation at the end.
 # Every converge runs at -v, and its output must not hold a test secret.
 #
@@ -250,11 +256,11 @@ wait_archive() {
   [ -z "${agent:-}" ] || a docker logs --tail 30 "$(agent_cid)" >&2 || true
   fail "no archive of the job $1 within $2 seconds"
 }
-# start_demo: a container whose volume demo-data Hortix backs up as job demo
+# start_demo [job]: a container whose volume demo-data Hortix backs up as job demo (or [job])
 # (the Hortix image, which is there anyway, sleeping).
 start_demo() {
   h docker rm -f demo >/dev/null 2>&1 || true
-  h docker run --detach --name=demo --label=hortix.job=demo --label=hortix.volumes=demo-data \
+  h docker run --detach --name=demo "--label=hortix.job=${1:-demo}" --label=hortix.volumes=demo-data \
     -v demo-data:/data --entrypoint=sleep "noixdev/hortix:$version" infinity >/dev/null
   h docker exec demo sh -c 'echo hortix-demo >/data/file'
 }
@@ -537,8 +543,7 @@ test_agent() {
   echo "== agent (ubuntu $1)"
   start_s3
   local hub_ip
-  hub_ip="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$host" | cut -d' ' -f1)"
-  [[ "$hub_ip" =~ ^[0-9.]+$ ]] || fail "the test host has no address: $hub_ip"
+  hub_ip="$(host_address)"
   # Agents upload to the target themselves: RustFS through the test host.
   write_config_vars '* * * * *' "$hub_ip:9000"
   # The hub: all-in-one with the gateway on the test host's address.
@@ -605,10 +610,115 @@ test_agent() {
   remove_hortix
 }
 
+# host_address: the test host's address on Docker's network, where agents
+# on other networks reach RustFS (port 9000) and the hub.
+host_address() {
+  local ip
+  ip="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$host" | cut -d' ' -f1)"
+  [[ "$ip" =~ ^[0-9.]+$ ]] || fail "the test host has no address: $ip"
+  echo "$ip"
+}
+
+# write_standalone_vars <recipient> [target name] [discovery interval]: a
+# standalone agent with RustFS as target, a policy every minute and the
+# recipient's key; as a JSON file for -e @. Its container is not on the
+# Traefik network: RustFS through the test host's address.
+write_standalone_vars() {
+  env "RECIPIENT=$1" "TARGET_NAME=${2:-Test S3}" "INTERVAL=${3:-}" "ENDPOINT=$(host_address):9000" python3 -c '
+import json, os
+config = {
+  "targets": [{"id": "s3", "name": os.environ["TARGET_NAME"], "type": "s3", "s3": {
+    "endpoint": os.environ["ENDPOINT"], "region": "us-east-1", "bucket": "hortix-test",
+    "path_style": True, "insecure": True,
+    "access_key": "${S3_ACCESS_KEY}", "secret_key_file": "/run/secrets/s3_secret"}}],
+  "policies": [{"id": "test", "name": "Test", "default": True, "schedule": "* * * * *",
+                "targets": ["s3"], "retention": {"keep_last": 3}}],
+  "encryption": {"recipients": [os.environ["RECIPIENT"]]}}
+if os.environ["INTERVAL"]:
+    config["agent"] = {"discovery_interval": os.environ["INTERVAL"]}
+print(json.dumps({"hortix_mode": "standalone", "hortix_config": config}))' >"$out/standalone-vars.json"
+}
+
+test_standalone() {
+  echo "== standalone (ubuntu $1)"
+  start_s3
+  # An age identity on the test host; its recipient encrypts the archives.
+  h rm -rf /tmp/hortix-id
+  h mkdir -m 0700 /tmp/hortix-id
+  local recipient
+  recipient="$(h docker run --rm -v /tmp/hortix-id:/out "noixdev/hortix:$version" keygen --out /out/identity)"
+  [[ "$recipient" == age1* ]] || fail "hortix keygen printed no recipient: $recipient"
+  write_standalone_vars "$recipient"
+  role_converge -e "@$out/standalone-vars.json"
+  role_converge_unchanged -e "@$out/standalone-vars.json"
+  expect_in_log "runs as standalone"
+  [ -z "$(h docker port "$(hortix_cid)")" ] || fail "a standalone agent publishes ports"
+  h docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' "$(hortix_cid)" | grep -q docker.sock \
+    || fail "the standalone agent lacks the Docker socket"
+  ! hortix_env_of | grep -q '^HORTIX_HUB_URL=' || fail "a standalone agent has HORTIX_HUB_URL"
+
+  # A labelled container gets an archive the identity opens.
+  start_demo standalonedemo
+  wait_archive standalonedemo 240
+  local key
+  key="$(aws_s3 s3 ls --recursive s3://hortix-test/ | awk '/\/standalonedemo\// {print $4; exit}')"
+  # hortix archive reads its target from HORTIX_S3_*, not hortix.yml: the
+  # archive is fetched and opened as a local file.
+  h docker run --rm --network=proxy -v /tmp/hortix-id:/work --env=AWS_ACCESS_KEY_ID=hortixtest \
+    "--env=AWS_SECRET_ACCESS_KEY=$s3_secret" --env=AWS_DEFAULT_REGION=us-east-1 amazon/aws-cli:2.31.0 \
+    --endpoint-url=http://s3.test:9000 s3 cp "s3://hortix-test/$key" /work/archive.age >/dev/null
+  h docker run --rm -v /tmp/hortix-id:/work "noixdev/hortix:$version" \
+    archive inspect /work/archive.age --identity /work/identity >"$out/inspect.txt" 2>&1 \
+    || { cat "$out/inspect.txt" >&2; fail "the identity does not open $key"; }
+  grep -Eq '^Job: +standalonedemo' "$out/inspect.txt" || { cat "$out/inspect.txt" >&2; fail "the archive is not of the job standalonedemo"; }
+
+  # A changed target: reloaded, the container keeps running.
+  local before
+  before="$(cid_started)"
+  write_standalone_vars "$recipient" "Test S3 renamed"
+  role_converge -e "@$out/standalone-vars.json"
+  [ "$(cid_started)" = "$before" ] || fail "a target change restarted the standalone agent"
+  h docker logs "$(hortix_cid)" 2>&1 | grep -q 'config reloaded' || fail "the standalone agent did not reload"
+  role_converge_unchanged -e "@$out/standalone-vars.json"
+
+  # agent.discovery_interval: recreated, the run names the key.
+  write_standalone_vars "$recipient" "Test S3 renamed" 30s
+  role_converge -e "@$out/standalone-vars.json"
+  expect_in_log "agent.discovery_interval"
+  [ "$(cid_started)" != "$before" ] || fail "a change of agent.discovery_interval did not recreate the standalone agent"
+  role_converge_unchanged -e "@$out/standalone-vars.json"
+
+  h docker rm -f demo >/dev/null
+  h rm -rf /tmp/hortix-id
+  remove_hortix
+}
+
+test_check_mode() {
+  echo "== check_mode (ubuntu $1)"
+  start_s3
+  write_config_vars
+  # A fresh host: no error, nothing written, no container.
+  role_converge --check -e "@$out/config-vars.json"
+  h test ! -e "$app_dir" || fail "check mode wrote $app_dir"
+  [ -z "$(hortix_cid)" ] || fail "check mode created a container"
+
+  # An installed one with a changed policy: reported, nothing touched.
+  role_converge -e "@$out/config-vars.json"
+  local before sums
+  before="$(cid_started)"
+  sums="$(h sh -c "cd $app_dir && find . -type f | sort | xargs sha256sum")"
+  write_config_vars '*/5 * * * *'
+  role_converge --check -e "@$out/config-vars.json"
+  grep -Eq 'changed=[1-9]' "$out/converge.log" || { cat "$out/converge.log" >&2; fail "check mode does not report the change"; }
+  [ "$(cid_started)" = "$before" ] || fail "check mode touched Hortix"
+  [ "$(h sh -c "cd $app_dir && find . -type f | sort | xargs sha256sum")" = "$sums" ] || fail "check mode changed files in $app_dir"
+  remove_hortix
+}
+
 # All scenarios by default; NOIXDEV_INFRA_HORTIX_TESTS="refusals" runs only
 # these. A new scenario is a test_<name> function and one line in the case
 # below.
-all_scenarios="refusals allinone hub apply update agent"
+all_scenarios="refusals allinone hub apply update agent standalone check_mode"
 scenarios="${NOIXDEV_INFRA_HORTIX_TESTS:-$all_scenarios}"
 for ubuntu in $releases; do
   out="$tests/output/hortix-$ubuntu"
@@ -622,6 +732,8 @@ for ubuntu in $releases; do
       apply) test_apply "$ubuntu" ;;
       update) test_update "$ubuntu" ;;
       agent) test_agent "$ubuntu" ;;
+      standalone) test_standalone "$ubuntu" ;;
+      check_mode) test_check_mode "$ubuntu" ;;
       *) fail "unknown scenario $scenario ($all_scenarios)" ;;
     esac
   done
