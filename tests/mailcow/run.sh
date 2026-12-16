@@ -899,8 +899,12 @@ echo "== everything else stays open, mailcow's own answers pass unchanged"
 for source in 192.0.2.10 2001:db8::10; do
   expect_own 200 outside "$source" /
   expect_own 200 outside "$source" /domainadmin/
-  expect_own 200 outside "$source" /SOGo/
 done
+# /SOGo/ without a SOGo session: mailcow's own answer (since mailcow's
+# 2026-12 security fix a 401, or a redirect to /user for a browser), the same
+# as an allowed client gets.
+expect_open /SOGo/
+no_match "/SOGo/: the answer is a noix page, not mailcow's own" -qF 'ep-theme-' /tmp/noix-body
 expect_own 401 outside 192.0.2.10 /SOGo/dav/
 expect_own 200 outside 192.0.2.10 /Autodiscover/Autodiscover.xml
 # mailcow answers an unauthenticated ActiveSync request itself (403 from its
