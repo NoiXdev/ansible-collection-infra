@@ -7,6 +7,41 @@
 # will. A refused file stops the run and leaves the installation as it was;
 # then the staged files move in.
 
+# The image first, on its own: a pull that fails is named as such, not as a
+# configuration Hortix refuses (the check below would pull it otherwise).
+- name: Pull the Hortix image
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - --project-directory
+      - "{{ hortix_stage }}"
+      - --project-name
+      - "{{ hortix_project }}"
+      - pull
+      - --quiet
+      - --policy
+      - missing
+      - hortix
+  register: hortix_pull
+  changed_when: false
+  failed_when: false
+
+- name: Remove the staged files when the image cannot be pulled
+  ansible.builtin.file:
+    path: "{{ hortix_stage }}"
+    state: absent
+  changed_when: false
+  when: hortix_pull.rc != 0
+
+- name: Fail when Docker cannot pull the Hortix image
+  ansible.builtin.fail:
+    msg: >-
+      Docker cannot pull {{ hortix_image }}:{{ hortix_version }}
+      ({{ (hortix_pull.stderr_lines + hortix_pull.stdout_lines) | join(' ') | trim }}).
+      The installation in {{ hortix_dir }} is unchanged.
+  when: hortix_pull.rc != 0
+
 - name: Check the staged configuration with hortix config validate
   ansible.builtin.command:
     argv:

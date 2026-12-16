@@ -407,6 +407,15 @@ test_apply() {
   expect_in_log "Hortix refuses the configuration"
   [ "$(cid_started)" = "$before" ] || fail "the refused time zone touched Hortix"
 
+  # An image Docker cannot pull: named as such (not as a refused
+  # configuration), and Hortix is not touched.
+  role_converge_fails -e "@$out/config-vars.json" -e hortix_image=noixdev/hortix-does-not-exist
+  expect_in_log "Docker cannot pull noixdev/hortix-does-not-exist:"
+  if grep -qF "Hortix refuses the configuration" "$out/converge.log"; then
+    fail "a failed pull is reported as a refused configuration"
+  fi
+  [ "$(cid_started)" = "$before" ] || fail "the image that cannot be pulled touched Hortix"
+
   # An agent setting of all-in-one: recreated, the run names the key.
   python3 - "$out/config-vars.json" <<'PY'
 import json, sys
