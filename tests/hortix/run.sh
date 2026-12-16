@@ -315,7 +315,7 @@ test_allinone() {
   # Through Traefik on the internal entrypoint only.
   local code
   code="$(status_of -H 'Host: hortix.test' http://127.0.0.1:8081/)"
-  [ "$code" != 404 ] && [ "$code" -lt 500 ] || fail "hortix.test on the internal entrypoint: $code"
+  if [ "$code" = 404 ] || [ "$code" -ge 500 ]; then fail "hortix.test on the internal entrypoint: $code"; fi
   code="$(status_of -H 'Host: hortix.test' http://127.0.0.1:80/)"
   [ "$code" = 404 ] || fail "hortix.test on the web entrypoint: $code (must be Traefik's 404)"
   hortix_env_of | grep -qx 'HORTIX_HUB_PUBLIC_URL=https://hortix.test' || fail "HORTIX_HUB_PUBLIC_URL is not https://hortix.test"
@@ -350,7 +350,7 @@ test_hub() {
   ! grep -q stop_grace_period <(h cat "$app_dir/compose.yaml") || fail "the hub has a stop grace period"
   local code
   code="$(status_of -H 'Host: hortix.test' http://127.0.0.1:8081/)"
-  [ "$code" != 404 ] && [ "$code" -lt 500 ] || fail "hortix.test on the internal entrypoint: $code"
+  if [ "$code" = 404 ] || [ "$code" -ge 500 ]; then fail "hortix.test on the internal entrypoint: $code"; fi
   remove_hortix
 }
 
