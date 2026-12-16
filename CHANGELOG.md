@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `varnish`: a first install with Varnish Software's 9.1.1 failed: its package starts varnish
+  when it is installed, before the role has written the VCL, until systemd's start limit stops
+  the unit, and the role's own start was then refused. The role clears that failed state before
+  it starts Varnish.
 - `hortix` (new): Hortix, backups of labelled Docker containers, in Docker Compose as `hub`,
   `agent`, `all-in-one` or `standalone` (`hortix_mode`, default `all-in-one`). `hortix_version`
   (`1.0.0-rc.1`; a lower version than the installed one is refused), `hortix_image`

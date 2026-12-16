@@ -91,6 +91,24 @@
     - name: Write the VCL
       ansible.builtin.include_tasks: vcl.yml
 
+    # Varnish Software's package (9.1.1 on) starts varnish when it is
+    # installed, with this role's drop-in already in place but before the VCL
+    # is written: that start fails until systemd's start limit stops the
+    # unit. Clear that failed state, or the start below is refused.
+    - name: Check for a failed start of the varnish unit
+      ansible.builtin.command:
+        argv: [systemctl, is-failed, --quiet, varnish]
+      register: varnish_unit_failed
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Clear the failed state of the varnish unit
+      ansible.builtin.command:
+        argv: [systemctl, reset-failed, varnish]
+      changed_when: false
+      when: varnish_unit_failed.rc == 0
+
     # The daemon reload reads a new drop-in; the restart it notified follows.
     - name: Start Varnish
       ansible.builtin.systemd_service:
