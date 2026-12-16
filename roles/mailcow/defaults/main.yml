@@ -57,6 +57,16 @@ mailcow_roundcube_update: true
 # the integrity of the download entirely.
 mailcow_roundcube_api_url: https://api.github.com/repos/roundcube/roundcubemail
 mailcow_roundcube_allow_insecure_mirror: false
+# Packagist security advisories that composer update may ignore for
+# Roundcube (composer's policy.advisories.ignore-id, from a COMPOSER_HOME
+# config that lives only for the update; Roundcube's composer.json stays as
+# it is). Roundcube 1.6 requires masterminds/html5 ~2.7.0, and every 2.7.x
+# carries these two advisories, so composer refuses the update; the complete
+# release ships that version in vendor/ anyway. Every other advisory still
+# stops the update.
+mailcow_roundcube_composer_ignore_advisories:
+  - PKSA-cnsr-z4mf-dxg5
+  - PKSA-hwqc-tm2g-7g35
 
 # Backups (mailcow's backup_and_restore.sh backup all), daily from a systemd
 # timer and before every update, into mailcow_backup_dir (required). It must be

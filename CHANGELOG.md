@@ -6,6 +6,11 @@
   when it is installed, before the role has written the VCL, until systemd's start limit stops
   the unit, and the role's own start was then refused. The role clears that failed state before
   it starts Varnish.
+- `mailcow`: `mailcow_roundcube_composer_ignore_advisories` (`PKSA-cnsr-z4mf-dxg5`,
+  `PKSA-hwqc-tm2g-7g35`): Packagist advisories `composer update` may ignore for Roundcube, set
+  only for the update. Roundcube 1.6 requires `masterminds/html5 ~2.7.0`, and every 2.7.x carries
+  these two advisories, so composer refused the update to 1.6.21 and the run left the marker of a
+  failed update. Every other advisory still stops the update.
 - `hortix` (new): Hortix, backups of labelled Docker containers, in Docker Compose as `hub`,
   `agent`, `all-in-one` or `standalone` (`hortix_mode`, default `all-in-one`). `hortix_version`
   (`1.0.0-rc.1`; a lower version than the installed one is refused), `hortix_image`

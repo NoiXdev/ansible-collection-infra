@@ -67,6 +67,15 @@ argument_specs:
           Test-only: accept http for the release list and the downloads. No
           integrity for the download, since list, digest and file all come
           over the same unprotected channel.
+      mailcow_roundcube_composer_ignore_advisories:
+        type: list
+        elements: str
+        description: >-
+          Packagist security advisory IDs composer update may ignore for
+          Roundcube (policy.advisories.ignore-id, set only for the update).
+          The default holds the two advisories on masterminds/html5 2.7.x,
+          which Roundcube 1.6 requires; every other advisory still stops the
+          update.
       mailcow_health_timeout:
         type: int
         description: Seconds the health check waits for the containers, HTTPS, SMTP and IMAP.

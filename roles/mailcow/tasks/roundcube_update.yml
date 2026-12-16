@@ -259,6 +259,21 @@
           register: mailcow_rc_reset
           changed_when: mailcow_rc_reset.stdout | length > 0
 
+        # Composer blocks an update that would install a package with a
+        # security advisory. The listed advisories are ignored through the
+        # work directory as COMPOSER_HOME (its config.json; removed with the
+        # directory), so Roundcube's composer.json stays as released.
+        - name: Let composer ignore the listed Packagist advisories
+          ansible.builtin.copy:
+            content: >-
+              {{ {'config': {'policy': {'advisories': {'ignore-id': mailcow_roundcube_composer_ignore_advisories}}}}
+                 | to_nice_json }}
+            dest: "{{ mailcow_rc_work.path }}/config.json"
+            owner: root
+            group: root
+            mode: "0644"
+          changed_when: false
+
         - name: Run composer update --no-dev -o in php-fpm-mailcow
           ansible.builtin.command:
             argv:
@@ -268,6 +283,8 @@
               - -T
               - -e
               - COMPOSER_ALLOW_SUPERUSER=1
+              - -e
+              - COMPOSER_HOME=/web/{{ mailcow_rc_work.path | basename }}
               - -w
               - /web/rc
               - php-fpm-mailcow
