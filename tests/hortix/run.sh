@@ -332,7 +332,10 @@ test_allinone() {
   role_converge -e '{"hortix_config": {}}'
   expect_in_log "setup_token"
   expect_in_log "docker compose logs hortix"
-  h docker logs "$(hortix_cid)" 2>&1 | grep -q setup_token || fail "no setup_token in Hortix's log"
+  # Logs are read whole before grep: under pipefail a grep -q that stops at
+  # the first match leaves docker logs writing into a closed pipe (SIGPIPE,
+  # 141), which made a match count as a miss on long logs.
+  grep -q setup_token <<<"$(h docker logs "$(hortix_cid)" 2>&1)" || fail "no setup_token in Hortix's log"
   role_converge_unchanged -e '{"hortix_config": {}}'
   remove_hortix
 }
@@ -389,7 +392,7 @@ test_apply() {
   write_config_vars '0 0 1 1 *'
   role_converge -e "@$out/config-vars.json"
   [ "$(cid_started)" = "$before" ] || fail "a policy change restarted Hortix"
-  h docker logs "$(hortix_cid)" 2>&1 | grep -q 'config reloaded' || fail "Hortix did not reload its configuration"
+  grep -q 'config reloaded' <<<"$(h docker logs "$(hortix_cid)" 2>&1)" || fail "Hortix did not reload its configuration"
   h docker exec "$(hortix_cid)" cat /etc/hortix/hortix.yml | grep -qF '0 0 1 1 *' \
     || fail "Hortix does not see the new hortix.yml after the reload"
   role_converge_unchanged -e "@$out/config-vars.json"
@@ -556,8 +559,8 @@ expect_enrolled() {
   ! grep -q enroll.env <(a cat "$app_dir/compose.yaml") || fail "the agent's compose file still names enroll.env"
   ! a docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(agent_cid)" | grep -q '^HORTIX_ENROLL_TOKEN=' \
     || fail "the agent's container has HORTIX_ENROLL_TOKEN"
-  a docker logs "$(agent_cid)" 2>&1 | grep -q 'agent starting' || fail "the agent did not start"
-  ! a docker logs "$(agent_cid)" 2>&1 | grep -q 'hxa1\.' || fail "a token in the agent's log"
+  grep -q 'agent starting' <<<"$(a docker logs "$(agent_cid)" 2>&1)" || fail "the agent did not start"
+  ! grep -q 'hxa1\.' <<<"$(a docker logs "$(agent_cid)" 2>&1)" || fail "a token in the agent's log"
 }
 
 test_agent() {
@@ -710,7 +713,7 @@ test_standalone() {
   write_standalone_vars "$recipient" "Test S3 renamed"
   role_converge -e "@$out/standalone-vars.json"
   [ "$(cid_started)" = "$before" ] || fail "a target change restarted the standalone agent"
-  h docker logs "$(hortix_cid)" 2>&1 | grep -q 'config reloaded' || fail "the standalone agent did not reload"
+  grep -q 'config reloaded' <<<"$(h docker logs "$(hortix_cid)" 2>&1)" || fail "the standalone agent did not reload"
   h docker exec "$(hortix_cid)" cat /etc/hortix/hortix.yml | grep -qF 'Test S3 renamed' \
     || fail "the standalone agent does not see the new hortix.yml after the reload"
   role_converge_unchanged -e "@$out/standalone-vars.json"
