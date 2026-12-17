@@ -1338,7 +1338,11 @@ expect_idempotent
 echo "== takeover of the previous release with the documentation's cron script"
 reset_host
 hx git clone -q https://github.com/mailcow/mailcow-dockerized.git "$dir"
-older="${MAILCOW_TAKEOVER_TAG:-$(hx bash -c "cd $dir && head=\$(git rev-parse HEAD) && for t in \$(git tag --merged HEAD --sort=-creatordate); do [ \"\$(git rev-parse \"\$t^{commit}\")\" = \"\$head\" ] || { echo \"\$t\"; break; }; done")}"
+# 2026-11b: the last release before mailcow's /SOGo sent requests without a
+# login to /user (2026-12), so the takeover crosses it: a run without the
+# update first (the challenge at /SOGo), then the update, after which the
+# role's nginx files must follow without another run.
+older="${MAILCOW_TAKEOVER_TAG:-2026-11b}"
 [ -n "$older" ] || fail "no release before master's head"
 echo "   taking over mailcow $older"
 hx git -C "$dir" reset -q --hard "$older"
@@ -1347,13 +1351,19 @@ hx bash -c "cd $dir && docker compose up -d --quiet-pull" >"$out/takeover-start.
   || { cat "$out/takeover-start.log" >&2; fail "mailcow $older did not start"; }
 wait_https
 docs_cron_script
-# With Anubis (still running from above): the role's override and nginx files
-# are in place before update.sh, which runs docker compose down and up.
+# With Anubis (still running from above), first without the update: mailcow
+# before 2026-12 keeps the challenge at /SOGo.
+play_ok takeover-held "$here/anubis.yml" -e '{"mailcow_update": false}'
+check_anubis takeover-held challenge
+# The role's override and nginx files are in place before update.sh, which
+# runs docker compose down and up.
 play_ok takeover "$here/anubis.yml"
 hx test ! -e /etc/cron.daily/mailcow-backup || fail "the documentation's cron script is still there"
 [ "$(fact takeover updated)" = True ] || fail "the takeover did not update mailcow"
 hx git -C "$dir" merge-base --is-ancestor origin/master HEAD || fail "the clone does not contain origin/master after the update"
-[ "$(backup_folders)" = 1 ] || fail "the takeover did not leave exactly one backup"
+# The run without the update made the first backup, the takeover its own
+# before update.sh.
+[ "$(backup_folders)" = 2 ] || fail "the takeover did not leave exactly two backups (the first, the update's)"
 # The backup came before update.sh's "Before update" commit.
 backup_time="$(last_folder | sed -E 's/.*mailcow-([0-9]{4}-[0-9]{2}-[0-9]{2})-([0-9]{2})-([0-9]{2})-([0-9]{2})$/\1 \2:\3:\4/')"
 [ "$(hx date -d "$backup_time" +%s)" -le "$(hx git -C "$dir" log -1 --format=%ct --grep='^Before update')" ] \

@@ -11,7 +11,8 @@
 # that is due is flagged (mailcow_nginx_restart_flag) before the files
 # change, so a run that stopped before the restart is finished by the next
 # one. Runs after the install and before the update, so update.sh restarts
-# nginx with the files in place.
+# nginx with the files in place, and again after a successful update, for
+# what the updated mailcow needs.
 
 # The configuration is rendered when the container starts (mailcow's
 # bootstrap.py, after PHP-FPM, SOGo and rspamd answer); nginx -t before that

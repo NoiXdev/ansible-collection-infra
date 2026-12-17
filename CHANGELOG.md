@@ -11,7 +11,8 @@
   /user with an error_page of its own, which the server's error_page for Anubis's challenge does
   not reach. On such a mailcow (read from its running nginx) the challenge for /SOGo now takes
   mailcow's redirect, and the browser gets the challenge on /user. Older releases keep the
-  challenge at /SOGo.
+  challenge at /SOGo. A run that updates mailcow writes the nginx files again afterwards, so a
+  run across that release ends on the right ones.
 - `mailcow`: `mailcow_roundcube_composer_ignore_advisories` (`PKSA-cnsr-z4mf-dxg5`,
   `PKSA-hwqc-tm2g-7g35`): Packagist advisories `composer update` may ignore for Roundcube, set
   only for the update. Roundcube 1.6 requires `masterminds/html5 ~2.7.0`, and every 2.7.x carries

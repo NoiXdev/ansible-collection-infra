@@ -572,6 +572,14 @@
   ansible.builtin.include_tasks: update_done.yml
   when: mailcow_update_marker_written
 
+# The role's nginx files were written for the mailcow before the update; one
+# that changed how its /SOGo answers (release 2026-12) needs them written
+# again (nginx.yml reads the running configuration and changes only what
+# differs).
+- name: Bring the role's nginx files in line with the updated mailcow
+  ansible.builtin.include_tasks: nginx.yml
+  when: mailcow_updated
+
 # After the health check: a Roundcube update restarts php-fpm-mailcow and
 # checks everything again. Same backup as mailcow's update, same marker. A
 # failure before the install began (GitHub's rate limit or an outage, a
