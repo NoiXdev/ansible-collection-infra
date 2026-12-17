@@ -19,8 +19,8 @@
 # documentation, updated by the real update.sh (the role's nginx files in
 # place before it, still working after it). Anubis (anubis.yml: the anubis
 # role in nginx mode, then mailcow with anubis-vars.yml): its refusals, a
-# browser challenged on /, /SOGo, /rc and /domainadmin and passing once
-# solved, the mail, API and ACME paths passing in every case mailcow serves,
+# browser challenged on /, /rc, /domainadmin and /user and passing once
+# solved, sent from /SOGo to /user (mailcow's login redirect), the mail, API and ACME paths passing in every case mailcow serves,
 # the admin restriction first, client-sent headers and path tricks, a stopped
 # Anubis (fails closed), switching it off, and the takeover with Anubis
 # through update.sh. Only scenarios that do not
@@ -688,6 +688,16 @@ expect_browser() {
   got="$(browser "$1" "$2" probe "${@:3}")"
   [ "$got" = "$want" ] || fail "browser probe $*: got '$got', expected '$want'"
 }
+# expect_sogo_login <client> <source address> <path> [solve.py options]: a
+# browser gets mailcow's redirect to its login page /user, which mailcow's
+# /SOGo answers (since release 2026-12) to a request without a mailcow login,
+# and the role's check (through mailcow's) to one without Anubis's cookie.
+expect_sogo_login() {
+  local got
+  got="$(browser "$1" "$2" probe "$3" "${@:4}" --response-header Location)"
+  [ "$got" = "302 other https://mail.example.test/user" ] \
+    || fail "browser probe $*: got '$got', expected mailcow's 302 to /user"
+}
 # no_match <message> <grep options and arguments...>: grep on the host must
 # find nothing (exit 1); a match (0), a missing file (2) or a failed docker
 # exec (no exit status at all) fails with the message.
@@ -739,7 +749,13 @@ nginx_on_anubis() {
 # The role's Anubis wiring in place, accepted by nginx, invisible to Git, and
 # challenging a browser on /, /SOGo/ (solved there, then passing elsewhere)
 # while the mail paths pass.
+# check_anubis <label> <mode>: mode login on a mailcow whose /SOGo sends a
+# request without a mailcow login to /user (its own error_page 403, since
+# release 2026-12): a browser without Anubis's cookie gets that redirect and
+# the challenge on /user; challenge on an older mailcow: the challenge at
+# /SOGo/ itself.
 check_anubis() {
+  local jar got
   hx grep -qxF "$override_marker" "$dir/docker-compose.override.yml" || fail "$1: the compose override is not the role's"
   hx grep -q noix-anubis-check "$dir/data/conf/nginx/site.noix.custom" || fail "$1: site.noix.custom has no Anubis check"
   [ -z "$(hx git -C "$dir" status --porcelain --untracked-files=all -- docker-compose.override.yml data/conf/nginx)" ] \
@@ -747,10 +763,29 @@ check_anubis() {
   nginx_on_anubis || fail "$1: nginx-mailcow is not on Anubis's network"
   nginx_test
   expect_browser "401 challenge" outside 192.0.2.10 /
-  expect_browser "401 challenge" outside 192.0.2.10 /SOGo/
-  local jar
   jar="/tmp/jar-$1-$RANDOM.json"
-  browser outside 192.0.2.10 solve /SOGo/ --jar "$jar" --expect SOGo
+  case "$2" in
+    login)
+      hx grep -q noix_anubis_sogo_login "$dir/data/conf/nginx/noix.conf" || fail "$1: noix.conf has no /SOGo login map"
+      expect_browser "401 challenge" outside 192.0.2.10 /user
+      expect_sogo_login outside 192.0.2.10 /SOGo/
+      got="$(browser outside 192.0.2.10 probe /SOGo/ --header Accept:application/json --response-header WWW-Authenticate)"
+      [ "$got" = "401 other -" ] \
+        || fail "$1: /SOGo/ without HTML, no cookie: got '$got', expected mailcow's 401 without a mark"
+      browser outside 192.0.2.10 solve / --jar "$jar" --expect mailcow
+      # Without a mailcow login /SOGo/ answers the same 302 with the cookie;
+      # SOGo's auth check checks a password only for DAV and ActiveSync, so
+      # that Anubis gates /SOGo shows with DAV (the scenario without the sync
+      # rule).
+      expect_sogo_login outside 192.0.2.10 /SOGo/ --jar "$jar"
+      ;;
+    challenge)
+      no_match "$1: noix.conf has a /SOGo login map" -q noix_anubis_sogo_login "$dir/data/conf/nginx/noix.conf"
+      expect_browser "401 challenge" outside 192.0.2.10 /SOGo/
+      browser outside 192.0.2.10 solve /SOGo/ --jar "$jar" --expect SOGo
+      ;;
+    *) fail "check_anubis: unknown mode '$2'" ;;
+  esac
   expect_browser "200 backend" outside 192.0.2.10 / --jar "$jar" --expect mailcow
   expect_unchallenged /SOGo/dav/
   expect_unchallenged /Autodiscover/Autodiscover.xml
@@ -1011,7 +1046,7 @@ fi
 anubis_started=$(date +%s)
 play_ok anubis "$here/anubis.yml" ${stale[@]+"${stale[@]}"}
 echo "   converge with Anubis: $(($(date +%s) - anubis_started)) seconds"
-check_anubis anubis
+check_anubis anubis login
 check_nginx anubis
 hx docker network inspect -f '{{.Internal}}' noixdev-anubis | grep -qx true || fail "Anubis's network is not internal"
 expect_idempotent "$here/anubis.yml"
@@ -1025,23 +1060,26 @@ play_ok anubis-heal "$here/anubis.yml"
 grep -A1 'Recreate nginx-mailcow with the compose override' "$out/anubis-heal.log" | grep -q '^changed:' \
   || fail "the run did not recreate nginx-mailcow"
 nginx_on_anubis || fail "the run did not put nginx-mailcow back on Anubis's network"
-expect_browser "401 challenge" outside 192.0.2.10 /SOGo/
+expect_browser "401 challenge" outside 192.0.2.10 /user
 expect_idempotent "$here/anubis.yml"
 
-echo "== Anubis: browsers are challenged on /, /SOGo, /rc, /domainadmin, over IPv4 and IPv6"
+echo "== Anubis: browsers are challenged on /, /rc, /domainadmin, /user, sent to /user from /SOGo, over IPv4 and IPv6"
 for source in 192.0.2.10 2001:db8::10; do
-  for path in / /SOGo/ /SOGo/so/ /SOGo/so/noix.html /domainadmin/ /rc/ /user /SOGo; do
+  for path in / /domainadmin/ /rc/ /user; do
     expect_browser "401 challenge" outside "$source" "$path"
+  done
+  for path in /SOGo/ /SOGo/so/ /SOGo/so/noix.html /SOGo; do
+    expect_sogo_login outside "$source" "$path"
   done
 done
 # The page comes at the URL asked for (no redirect), so once solved it leads
 # back there with the whole query.
 location="$(hx ip netns exec outside curl -sk -o /dev/null -D - -A "$browser_ua" -H 'Host: mail.example.test' \
-  'https://192.0.2.1/SOGo/so/?x=1&y=2' | tr -d '\r' | sed -n 's/^[Ll]ocation: //p')"
+  'https://192.0.2.1/domainadmin/?x=1&y=2' | tr -d '\r' | sed -n 's/^[Ll]ocation: //p')"
 [ -z "$location" ] || fail "the challenge redirects ($location) instead of answering at the original URL"
-expect_browser "401 challenge" outside 192.0.2.10 '/SOGo/so/?x=1&y=2'
-[ "$(browser outside 192.0.2.10 redirect '/SOGo/so/?x=1&y=2' --jar /tmp/jar-anubis-query.json)" \
-  = '302 https://mail.example.test/SOGo/so/?x=1&y=2' ] || fail "the solved challenge does not lead back with the whole query"
+expect_browser "401 challenge" outside 192.0.2.10 '/domainadmin/?x=1&y=2'
+[ "$(browser outside 192.0.2.10 redirect '/domainadmin/?x=1&y=2' --jar /tmp/jar-anubis-query.json)" \
+  = '302 https://mail.example.test/domainadmin/?x=1&y=2' ] || fail "the solved challenge does not lead back with the whole query"
 # The challenge carries mailcow's security headers.
 [ "$(request outside 192.0.2.10 / -A "$browser_ua" -D /tmp/noix-headers)" = 401 ] || fail "/ did not answer the challenge with 401"
 hx grep -q anubis_challenge /tmp/noix-body || fail "the 401 of / is not Anubis's challenge page"
@@ -1051,18 +1089,19 @@ done
 jar4=/tmp/jar-anubis-v4.json
 jar6=/tmp/jar-anubis-v6.json
 hx rm -f "$jar4" "$jar6"
-browser outside 192.0.2.10 solve /SOGo/ --jar "$jar4" --expect SOGo
-for path in / /domainadmin/ /SOGo/so/; do
-  expect_browser "200 backend" outside 192.0.2.10 "$path" --jar "$jar4" --expect "$( [ "$path" = /SOGo/so/ ] && echo SOGo || echo mailcow)"
+browser outside 192.0.2.10 solve / --jar "$jar4" --expect mailcow
+for path in / /domainadmin/; do
+  expect_browser "200 backend" outside 192.0.2.10 "$path" --jar "$jar4" --expect mailcow
 done
+expect_sogo_login outside 192.0.2.10 /SOGo/so/ --jar "$jar4"
 # Roundcube is there unless ANUBIS_REAL_ONLY skipped its scenario.
 ! hx test -f "$dir/data/web/rc/index.php" || expect_browser "200 backend" outside 192.0.2.10 /rc/ --jar "$jar4" --expect Roundcube
 browser outside 2001:db8::10 solve / --jar "$jar6" --expect mailcow
-expect_browser "200 backend" outside 2001:db8::10 /SOGo/ --jar "$jar6" --expect SOGo
+expect_browser "200 backend" outside 2001:db8::10 /domainadmin/ --jar "$jar6" --expect mailcow
 # Anubis binds the cookie to the address: the IPv4 cookie does not pass over
 # IPv6 (a copy: Anubis's page also clears the cookie it refused).
 hx cp "$jar4" /tmp/jar-anubis-v4-copy.json
-expect_browser "401 challenge" outside 2001:db8::10 /SOGo/ --jar /tmp/jar-anubis-v4-copy.json
+expect_browser "401 challenge" outside 2001:db8::10 /domainadmin/ --jar /tmp/jar-anubis-v4-copy.json
 
 echo "== Anubis: mail clients, the API and ACME pass with a browser's User-Agent, in each case mailcow serves"
 hx sh -c "mkdir -p $dir/data/web/.well-known/acme-challenge && echo noix-acme-test >$dir/data/web/.well-known/acme-challenge/noix-test"
@@ -1081,13 +1120,18 @@ expect_own 200 outside 2001:db8::10 /.well-known/acme-challenge/noix-test -A "$b
 hx grep -qx noix-acme-test /tmp/noix-body || fail "the ACME challenge file was not served"
 expect_own 401 outside 192.0.2.10 /SOGo/dav/ -A "$browser_ua"
 # A wrong password stays mailcow's 401 (nginx's page, the auth check sends no
-# WWW-Authenticate), not the challenge, with mailcow's security headers.
+# WWW-Authenticate), not the challenge, with mailcow's security headers. On
+# ActiveSync the role's 401 handler adds all of them; under /SOGo (an
+# error_page of its own since mailcow 2026-12) the handler is not reached and
+# the 401 carries what mailcow sends with every status (X-Frame-Options).
 for pair in "192.0.2.10 /SOGo/dav/" "2001:db8::10 /SOGo/dav/" "192.0.2.10 /Microsoft-Server-ActiveSync" \
   "2001:db8::10 /Microsoft-Server-ActiveSync"; do
   read -r source path <<<"$pair"
   expect_status 401 outside "$source" "$path" -A "$browser_ua" -u noix@example.test:wrong -D /tmp/noix-headers
   not_challenged "$source $path with a wrong password"
-  for header in Strict-Transport-Security X-Frame-Options; do
+  headers="Strict-Transport-Security X-Frame-Options"
+  [[ "$path" != /SOGo/* ]] || headers=X-Frame-Options
+  for header in $headers; do
     hx grep -qi "^$header:" /tmp/noix-headers || fail "$source $path: the wrong-password 401 lacks $header"
   done
 done
@@ -1095,7 +1139,7 @@ done
 echo "== Anubis: without the sync rule DAV and ActiveSync are challenged, and the checks above see it"
 play_ok anubis-no-sync "$here/anubis.yml" -e "@$here/anubis-no-sync-vars.yml"
 for path in /SOGo/dav/ /SOGo/Microsoft-Server-ActiveSync; do
-  expect_browser "401 challenge" outside 192.0.2.10 "$path"
+  expect_sogo_login outside 192.0.2.10 "$path"
   if (expect_unchallenged "$path") 2>/dev/null; then
     fail "expect_unchallenged $path passed while Anubis challenges it"
   fi
@@ -1108,6 +1152,22 @@ expect_browser "401 challenge" outside 192.0.2.10 /Microsoft-Server-ActiveSync \
 if (expect_unchallenged /Microsoft-Server-ActiveSync -u noix@example.test:wrong) 2>/dev/null; then
   fail "expect_unchallenged /Microsoft-Server-ActiveSync with a password passed while Anubis challenges it"
 fi
+# That Anubis gates mailcow's /SOGo: SOGo's auth check answers a wrong DAV
+# password with 401, but only once Anubis passed. Without the cookie the
+# request goes to /user (the role's 403 through mailcow's redirect), with it
+# (or from the admins' networks, the policy's IP rule) it gets the 401.
+wrong="Authorization:Basic $(printf '%s' noix@example.test:wrong | base64)"
+expect_sogo_login outside 192.0.2.10 /SOGo/dav/ --header "$wrong"
+expect_sogo_login outside 2001:db8::10 /SOGo/dav/ --header "$wrong"
+jar_sync=/tmp/jar-anubis-no-sync.json
+hx rm -f "$jar_sync"
+browser outside 192.0.2.10 solve / --jar "$jar_sync" --expect mailcow
+got="$(browser outside 192.0.2.10 probe /SOGo/dav/ --jar "$jar_sync" --header "$wrong")"
+[ "$got" = "401 other" ] || fail "/SOGo/dav/ with the cookie and a wrong password: got '$got', expected mailcow's 401"
+for source in 10.99.0.5 fd00:99::5; do
+  got="$(browser allowed "$source" probe /SOGo/dav/ --header "$wrong")"
+  [ "$got" = "401 other" ] || fail "/SOGo/dav/ from the admins' $source with a wrong password: got '$got', expected mailcow's 401"
+done
 expect_unchallenged /Microsoft-Server-ActiveSync
 play_ok anubis-sync-back "$here/anubis.yml"
 expect_unchallenged /SOGo/dav/
@@ -1131,10 +1191,11 @@ for source in 192.0.2.10 2001:db8::10; do
   expect_page 403 outside "$source" /rspamd/ -A "$browser_ua"
 done
 # The admins' networks pass by the policy's IP rule (anubis-vars.yml), also
-# on /SOGo through mailcow's SOGo auth check.
+# on /SOGo through mailcow's SOGo auth check (there mailcow's own 401 without
+# a login; that the rule passes them there shows with DAV, above).
 for source in 10.99.0.5 fd00:99::5; do
   expect_own 200 allowed "$source" /admin/ -A "$browser_ua"
-  expect_own 200 allowed "$source" /SOGo/ -A "$browser_ua"
+  expect_own 401 allowed "$source" /SOGo/ -A "$browser_ua"
 done
 for client in "outside 192.0.2.10" "outside 2001:db8::10" "allowed 10.99.0.5"; do
   read -r who source <<<"$client"
@@ -1151,20 +1212,20 @@ echo "== Anubis: an address claimed with X-Forwarded-For does not pass the admin
 expect_browser "401 challenge" outside 192.168.77.10 / --header X-Forwarded-For:10.99.0.5
 expect_browser "401 challenge" outside fd00:77::10 / --header X-Forwarded-For:fd00:99::5
 expect_browser "401 challenge" outside 192.0.2.10 / --header X-Forwarded-For:10.99.0.5
-expect_browser "401 challenge" outside 192.0.2.10 /SOGo/ --header X-Forwarded-For:10.99.0.5
+expect_sogo_login outside 192.0.2.10 /SOGo/ --header X-Forwarded-For:10.99.0.5
 for path in /SOGo/ /Microsoft-Server-ActiveSync; do
   expect_page 403 outside 192.168.77.10 "$path" -A "$browser_ua" -H 'X-Forwarded-For: 10.99.0.5'
   expect_page 403 outside fd00:77::10 "$path" -A "$browser_ua" -H 'X-Forwarded-For: fd00:99::5'
 done
-# Without the header the same private client is challenged as anyone.
-expect_browser "401 challenge" outside 192.168.77.10 /SOGo/
+# Without the header the same private client is checked as anyone.
+expect_sogo_login outside 192.168.77.10 /SOGo/
 
 echo "== Anubis: client-sent forwarding headers and path tricks do not get past the check"
-for path in / /SOGo/; do
-  for header in X-Original-Uri:/api/v1/x X-Forwarded-Uri:/api/v1/x X-Original-URI:/SOGo/dav/ \
-    X-Real-IP:10.99.0.5 X-Forwarded-For:203.0.113.9 X-Forwarded-For:10.99.0.5 X-Forwarded-Host:evil.test; do
-    expect_browser "401 challenge" outside 192.0.2.10 "$path" --header "$header"
-    expect_browser "401 challenge" outside 2001:db8::10 "$path" --header "$header"
+for header in X-Original-Uri:/api/v1/x X-Forwarded-Uri:/api/v1/x X-Original-URI:/SOGo/dav/ \
+  X-Real-IP:10.99.0.5 X-Forwarded-For:203.0.113.9 X-Forwarded-For:10.99.0.5 X-Forwarded-Host:evil.test; do
+  for source in 192.0.2.10 2001:db8::10; do
+    expect_browser "401 challenge" outside "$source" / --header "$header"
+    expect_sogo_login outside "$source" /SOGo/ --header "$header"
   done
 done
 for path in //SOGo/ //SOGo/so/ /api/v1/../../SOGo/ /api/v1/%2e%2e/%2e%2e/SOGo/ /api/v1/..%2F..%2FSOGo/ \
@@ -1216,7 +1277,7 @@ hx sha256sum "$dir/data/conf/nginx/noix.conf" "$dir/data/conf/nginx/site.noix.cu
   || fail "the run without Anubis changed the nginx files"
 # The anubis role starts it again; the cookie from before passes.
 play_ok anubis-back "$here/anubis.yml"
-expect_browser "200 backend" outside 192.0.2.10 /SOGo/ --jar "$jar4" --expect SOGo
+expect_browser "200 backend" outside 192.0.2.10 /domainadmin/ --jar "$jar4" --expect mailcow
 expect_idempotent "$here/anubis.yml"
 hx rm "$dir/data/web/.well-known/acme-challenge/noix-test"
 
@@ -1231,8 +1292,9 @@ for ipv6 in false true; do
   nginx_on_anubis || fail "nginx-mailcow is not on Anubis's network after docker compose up (ENABLE_IPV6=$ipv6)"
   [ "$(hx docker network inspect -f '{{.EnableIPv6}}' mailcowdockerized_mailcow-network)" = "$ipv6" ] \
     || fail "mailcow's network was not recreated with ENABLE_IPV6=$ipv6"
-  expect_browser "401 challenge" outside 192.0.2.10 /SOGo/
-  expect_browser "200 backend" outside 192.0.2.10 /SOGo/ --jar "$jar4" --expect SOGo
+  expect_browser "401 challenge" outside 192.0.2.10 /
+  expect_sogo_login outside 192.0.2.10 /SOGo/
+  expect_browser "200 backend" outside 192.0.2.10 / --jar "$jar4" --expect mailcow
   expect_unchallenged /SOGo/dav/
 done
 expect_idempotent "$here/anubis.yml"
@@ -1269,7 +1331,7 @@ no_match "mailcow_anubis_url \"\" left Anubis lines in the nginx files" \
 hx test ! -e "$dir/docker-compose.override.yml" || fail "mailcow_anubis_url \"\" left the compose override"
 ! nginx_on_anubis || fail "nginx-mailcow is still on Anubis's network"
 expect_own 200 outside 192.0.2.10 / -A "$browser_ua"
-expect_own 200 outside 2001:db8::10 /SOGo/ -A "$browser_ua"
+expect_own 401 outside 2001:db8::10 /SOGo/ -A "$browser_ua"
 check_nginx anubis-off
 expect_idempotent
 
@@ -1301,7 +1363,7 @@ verify
 # Written before update.sh ran; the repeated converge must not need to
 # write them again.
 check_nginx takeover
-check_anubis takeover
+check_anubis takeover login
 expect_idempotent "$here/anubis.yml"
 [ "${ANUBIS_REAL_ONLY:-0}" != 1 ] || { noix_done; echo "== the Anubis scenarios of the real mailcow passed in $(($(date +%s) - started)) seconds"; exit 0; }
 # The stub needs none of mailcow's images; the machine needs the disk back.

@@ -179,6 +179,34 @@
       ansible.builtin.set_fact:
         mailcow_error_pages_languages: "{{ error_pages_export_languages }}"
 
+# Since release 2026-12 mailcow's /SOGo sends a request without a mailcow
+# login (a 403 of its SOGo auth check) to its login page /user, with an
+# error_page of its own. That ends the inheritance of the server's error_page
+# 401 (site.noix.custom), which showed Anubis's challenge there; on such a
+# mailcow the role answers the challenge for /SOGo with 403 instead, so the
+# browser gets mailcow's redirect and the challenge on /user. Read from the
+# running configuration; nothing found (or nginx -T failing) keeps the
+# previous files, which on such a mailcow answer /SOGo with a bare 401.
+- name: Look for mailcow's login redirect on /SOGo
+  ansible.builtin.shell:
+    executable: /bin/bash
+    chdir: "{{ mailcow_dir }}"
+    cmd: >-
+      set -o pipefail;
+      docker compose exec -T {{ mailcow_nginx_service | quote }} nginx -T 2>/dev/null
+      | grep -cF 'error_page 403 = @sogo_mailcow_login' || true
+  register: mailcow_sogo_login_grep
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: mailcow_anubis_url | length > 0
+
+- name: Note whether mailcow sends /SOGo to its login page
+  ansible.builtin.set_fact:
+    mailcow_sogo_login_redirect: >-
+      {{ mailcow_anubis_url | length > 0
+         and (mailcow_sogo_login_grep.stdout | default('0') | trim | int(default=0)) > 0 }}
+
 - name: Work out which of the role's nginx files change
   ansible.builtin.template:
     src: "{{ item.src }}"

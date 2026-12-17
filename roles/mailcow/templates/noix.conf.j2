@@ -83,4 +83,16 @@ map "$noix_anubis_challenge:$sent_http_www_authenticate:$http_authorization:$uri
     default "";
     "~^0:::/Microsoft-Server-ActiveSync" 'Basic realm="SOGo"';
 }
+{% if mailcow_sogo_login_redirect %}
+# mailcow's /SOGo (since release 2026-12) has an error_page of its own, which
+# sends a 403 of SOGo's auth check to its login page /user; the server's
+# error_page 401 that shows Anubis's challenge does not reach there. 1 on
+# {{ mailcow_sogo_auth_port }} for a /SOGo URI (as mailcow's location ^~ /SOGo matches it):
+# Anubis's challenge goes back to the auth check as a 403, so the browser
+# gets the redirect and the challenge on /user.
+map "$server_port:$http_x_original_uri" $noix_anubis_sogo_login {
+    default 0;
+    "~^{{ mailcow_sogo_auth_port }}:/SOGo" 1;
+}
+{% endif %}
 {% endif %}

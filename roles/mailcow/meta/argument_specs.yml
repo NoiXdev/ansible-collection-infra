@@ -214,7 +214,11 @@ argument_specs:
             with Anubis (auth_request), /SOGo and /Microsoft-Server-ActiveSync
             through mailcow's own SOGo auth check; a browser without Anubis's
             cookie gets Anubis's challenge page (401) at the URL it asked for,
-            which leads back there, query and all, once solved. The
+            which leads back there, query and all, once solved. On a mailcow
+            whose /SOGo sends a request without a mailcow login to its login
+            page /user (release 2026-12 on, read from its running nginx), a
+            browser without the cookie on /SOGo gets that redirect and the
+            challenge on /user. The
             403 of the admin restriction and mailcow's own redirects come
             first and are never checked. Fails closed: while Anubis is down
             every checked request answers 500, also the paths its policy

@@ -58,7 +58,9 @@ location ^~ /{{ mailcow_error_pages_name }}/ {
 # (the 403 of the admin restriction, mailcow's own redirects) is never
 # checked. The paths Anubis's policy ALLOWs (mail clients, the API, ACME) are
 # decided by Anubis too: while it is down every checked request answers 500
-# (fails closed), those included.
+# (fails closed), those included. On a mailcow whose /SOGo sends a request
+# without a login to /user (release 2026-12 on), a browser without the cookie
+# gets that redirect and the challenge on /user (noix.conf).
 auth_request /noix-anubis-check;
 auth_request_set $noix_anubis_status $upstream_status;
 error_page 401 @noix_anubis_401;
@@ -118,6 +120,12 @@ location ^~ /.within.website/ {
 # ActiveSync password) stays nginx's 401.
 location @noix_anubis_401 {
     auth_request off;
+{% if mailcow_sogo_login_redirect %}
+    # A challenge for mailcow's /SOGo goes to its login page /user (noix.conf).
+    if ($noix_anubis_sogo_login) {
+        return 403;
+    }
+{% endif %}
     add_header WWW-Authenticate $noix_anubis_mark always;
     # mailcow's own challenge of ActiveSync, which the error_page dropped
     # (noix.conf).

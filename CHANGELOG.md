@@ -6,6 +6,12 @@
   when it is installed, before the role has written the VCL, until systemd's start limit stops
   the unit, and the role's own start was then refused. The role clears that failed state before
   it starts Varnish.
+- `mailcow`: with Anubis, a browser without Anubis's cookie got a bare 401 on /SOGo of mailcow
+  2026-12 and later: mailcow's /SOGo sends a request without a mailcow login to its login page
+  /user with an error_page of its own, which the server's error_page for Anubis's challenge does
+  not reach. On such a mailcow (read from its running nginx) the challenge for /SOGo now takes
+  mailcow's redirect, and the browser gets the challenge on /user. Older releases keep the
+  challenge at /SOGo.
 - `mailcow`: `mailcow_roundcube_composer_ignore_advisories` (`PKSA-cnsr-z4mf-dxg5`,
   `PKSA-hwqc-tm2g-7g35`): Packagist advisories `composer update` may ignore for Roundcube, set
   only for the update. Roundcube 1.6 requires `masterminds/html5 ~2.7.0`, and every 2.7.x carries
