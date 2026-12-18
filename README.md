@@ -68,7 +68,7 @@ are on the documentation site.
 collections:
   - name: https://github.com/NoiXdev/ansible-collection-infra.git
     type: git
-    version: v0.11.1
+    version: v0.12.0
 ```
 
 ```bash
