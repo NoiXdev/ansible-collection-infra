@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.12.0 — 2026-12-18
+
 - `varnish`: a first install with Varnish Software's 9.1.1 failed: its package starts varnish
   when it is installed, before the role has written the VCL, until systemd's start limit stops
   the unit, and the role's own start was then refused. The role clears that failed state before
